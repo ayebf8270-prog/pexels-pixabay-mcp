@@ -8,6 +8,10 @@ import type {
   MatchStatus,
   TeamStandingRow,
 } from '../engine/types.ts';
+import {
+  fetchFootballDataOrgLeagueMatches,
+  mergeFootballDataIntoMatchMap,
+} from './footballDataOrg.ts';
 
 export const SUPPORTED_LEAGUES: LeagueInfo[] = [
   {
@@ -373,6 +377,24 @@ export async function collectRealFootballData(existingCache?: CollectedDataset |
       }
     }),
   );
+
+  // Secondary cross-verified enrichment from football-data.org v4 when configured
+  const fdApiKey = process.env.FOOTBALL_DATA_API_KEY?.trim();
+  if (fdApiKey) {
+    for (const league of SUPPORTED_LEAGUES) {
+      try {
+        const fdMatches = await fetchFootballDataOrgLeagueMatches(league.id, fdApiKey);
+        if (fdMatches.length > 0) {
+          mergeFootballDataIntoMatchMap(matchMap, fdMatches, nowIso);
+        }
+        // Small stagger to stay safely inside football-data.org free-tier 10 req/min limit
+        await new Promise((r) => setTimeout(r, 200));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sourceErrors.push(`football-data:${league.id}: ${msg}`);
+      }
+    }
+  }
 
   // Deduplicate & sort matches chronologically
   const matches = Array.from(matchMap.values()).sort(

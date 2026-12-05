@@ -53,6 +53,7 @@ app.get('/api/health', (_req, res) => {
     status: 'ok',
     matchesCached: cachedDataset?.matches.length ?? 0,
     championModel: activeChampionParams.version,
+    footballDataConfigured: Boolean(process.env.FOOTBALL_DATA_API_KEY?.trim()),
   });
 });
 

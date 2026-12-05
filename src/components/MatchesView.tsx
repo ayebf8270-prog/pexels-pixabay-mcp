@@ -112,7 +112,9 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
               }`}
             >
               {st === 'all'
-                ? t.filterAll
+                ? lang === 'ar'
+                  ? 'الكل'
+                  : 'All'
                 : st === 'live'
                   ? t.statusLive
                   : st === 'scheduled'
@@ -203,6 +205,14 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                         )}
                       </span>
                       <span>{m.awayTeamName}</span>
+                      {m.homeHalfScore != null && m.awayHalfScore != null && (
+                        <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400 inline-flex items-center gap-0.5">
+                          <span>(HT</span>
+                          <span>{m.homeHalfScore}</span>
+                          <span>–</span>
+                          <span>{m.awayHalfScore})</span>
+                        </span>
+                      )}
                     </div>
                   </div>
 
