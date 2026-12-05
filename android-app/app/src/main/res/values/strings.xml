@@ -22,6 +22,8 @@
     <string name="btts_label">Both Teams To Score</string>
     <string name="over_25_label">Over 2.5 Goals</string>
     <string name="first_half_label">First Half (1H)</string>
+    <string name="double_chance_label">Double Chance (1X/X2/12)</string>
+    <string name="draw_no_bet_label">Draw No Bet (DNB)</string>
     <string name="odds_analyzer">Market Odds &amp; 1xBet Edge</string>
     <string name="overround_label">Overround</string>
     <string name="best_edge_label">Best Edge</string>
@@ -32,6 +34,11 @@
     <string name="notify_timing">Match Alert Lead Time</string>
     <string name="minutes_before">min before kickoff</string>
     <string name="export_json">Export JSON Backup</string>
+    <string name="api_keys_section">Encrypted API &amp; Server Keys</string>
+    <string name="fd_key_label">Football-Data.org API Key (Optional)</string>
+    <string name="fd_key_configured">Key saved securely in Android Keystore</string>
+    <string name="fd_key_not_set">No key set (using ESPN public feed)</string>
+    <string name="save_keys_btn">Save Encrypted Keys</string>
     <string name="disclaimer">Probabilistic statistical estimates only. Never guaranteed outcomes.</string>
     <string name="insufficient_data">Insufficient historical sample for reliable estimation.</string>
     <string name="notification_channel_name">Football Intelligence Alerts</string>

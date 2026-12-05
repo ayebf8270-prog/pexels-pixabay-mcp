@@ -7,15 +7,20 @@ import com.footballintelligence.app.data.local.SavedPredictionEntity
 import com.footballintelligence.app.data.local.StandingEntity
 import com.footballintelligence.app.data.remote.EspnEventDto
 import com.footballintelligence.app.data.remote.EspnFootballApi
+import com.footballintelligence.app.data.remote.FdMatchDto
+import com.footballintelligence.app.data.remote.FootballDataApi
 import com.footballintelligence.app.engine.EngineMatch
 import com.footballintelligence.app.engine.PredictionOutput
 import com.google.gson.GsonBuilder
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import java.time.Instant
+import kotlin.math.abs
 
 class FootballRepository(
     private val dao: FootballDao,
-    private val api: EspnFootballApi
+    private val api: EspnFootballApi,
+    private val footballDataApi: FootballDataApi? = null
 ) {
     private val trackedLeagues = listOf("eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.champions")
 
@@ -24,7 +29,7 @@ class FootballRepository(
     fun observeSavedPredictions(): Flow<List<SavedPredictionEntity>> = dao.observeSavedPredictions()
     fun observeNotifications(): Flow<List<AppNotificationEntity>> = dao.observeNotifications()
 
-    suspend fun syncFromSources(): Result<Int> = runCatching {
+    suspend fun syncFromSources(footballDataApiKey: String = ""): Result<Int> = runCatching {
         val nowIso = Instant.now().toString()
         val existingMap = dao.getAllMatchesSnapshot().associateBy { it.id }.toMutableMap()
         val standingRows = mutableListOf<StandingEntity>()
@@ -81,10 +86,102 @@ class FootballRepository(
             }
         }
 
+        // Dual-source enrichment from Football-Data.org v4 when key is provided
+        val trimmedKey = footballDataApiKey.trim()
+        if (footballDataApi != null && trimmedKey.isNotEmpty()) {
+            for (league in trackedLeagues) {
+                val code = FootballDataApi.toCompetitionCode(league) ?: continue
+                runCatching {
+                    val fdRes = footballDataApi.getCompetitionMatches(code, trimmedKey)
+                    fdRes.matches?.forEach { fdMatch ->
+                        mergeFootballDataMatch(existingMap, fdMatch, league, nowIso)
+                    }
+                }
+                delay(200)
+            }
+        }
+
         val allMatches = existingMap.values.toList()
         if (allMatches.isNotEmpty()) dao.upsertMatches(allMatches)
         if (standingRows.isNotEmpty()) dao.upsertStandings(standingRows)
         allMatches.size
+    }
+
+    private fun normalizeClub(name: String): String =
+        name.lowercase()
+            .replace(Regex("\\b(fc|cf|sc|ac|as|afc|ssc|rc|sv|1\\.|club|united|city)\\b"), " ")
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    private fun mergeFootballDataMatch(
+        map: MutableMap<String, MatchEntity>,
+        fd: FdMatchDto,
+        leagueId: String,
+        nowIso: String
+    ) {
+        val extId = fd.id?.toString() ?: return
+        val hName = fd.homeTeam?.shortName ?: fd.homeTeam?.name ?: return
+        val aName = fd.awayTeam?.shortName ?: fd.awayTeam?.name ?: return
+        val kickoffMs = runCatching { Instant.parse(fd.utcDate).toEpochMilli() }.getOrNull() ?: return
+
+        val fdStatus = when (fd.status?.uppercase()) {
+            "FINISHED" -> "completed"
+            "IN_PLAY", "PAUSED" -> "live"
+            else -> "scheduled"
+        }
+        val ftH = fd.score?.fullTime?.home
+        val ftA = fd.score?.fullTime?.away
+        val htH = fd.score?.halfTime?.home
+        val htA = fd.score?.halfTime?.away
+
+        val normFdH = normalizeClub(hName)
+        val normFdA = normalizeClub(aName)
+
+        val matchedKey = map.entries.firstOrNull { (_, existing) ->
+            existing.leagueId == leagueId &&
+                abs(existing.kickoffEpochMs - kickoffMs) < 36 * 3_600_000L &&
+                (normalizeClub(existing.homeTeamName).contains(normFdH) || normFdH.contains(normalizeClub(existing.homeTeamName))) &&
+                (normalizeClub(existing.awayTeamName).contains(normFdA) || normFdA.contains(normalizeClub(existing.awayTeamName)))
+        }?.key
+
+        if (matchedKey != null) {
+            val prev = map[matchedKey] ?: return
+            map[matchedKey] = prev.copy(
+                homeHalfScore = htH ?: prev.homeHalfScore,
+                awayHalfScore = htA ?: prev.awayHalfScore,
+                sourceName = if (prev.sourceName.contains("Football-Data")) prev.sourceName else "${prev.sourceName} + Football-Data.org",
+                updatedAtIso = nowIso,
+                validationStatus = if (prev.status == "completed" && fdStatus == "completed" && prev.homeScore == ftH && prev.awayScore == ftA) {
+                    "dual_verified"
+                } else {
+                    prev.validationStatus
+                }
+            )
+            return
+        }
+
+        val id = "$leagueId:fd-$extId"
+        map[id] = MatchEntity(
+            id = id,
+            externalId = "fd-$extId",
+            leagueId = leagueId,
+            kickoffEpochMs = kickoffMs,
+            status = fdStatus,
+            homeTeamId = "$leagueId:fd-${fd.homeTeam?.id ?: normFdH}",
+            homeTeamName = hName,
+            awayTeamId = "$leagueId:fd-${fd.awayTeam?.id ?: normFdA}",
+            awayTeamName = aName,
+            homeScore = if (fdStatus == "scheduled") null else ftH,
+            awayScore = if (fdStatus == "scheduled") null else ftA,
+            homeHalfScore = if (fdStatus == "scheduled") null else htH,
+            awayHalfScore = if (fdStatus == "scheduled") null else htA,
+            sourceId = "football-data-v4",
+            sourceName = "Football-Data.org v4",
+            collectedAtIso = nowIso,
+            updatedAtIso = nowIso,
+            validationStatus = if (fdStatus == "completed") "verified" else "partial"
+        )
     }
 
     suspend fun savePrediction(pred: PredictionOutput) {
@@ -159,6 +256,8 @@ class FootballRepository(
             awayTeamName = away.team.displayName ?: away.team.shortDisplayName ?: aTeamId,
             homeScore = extractScore(home.score),
             awayScore = extractScore(away.score),
+            homeHalfScore = null,
+            awayHalfScore = null,
             sourceId = "espn-public-soccer",
             sourceName = "ESPN Public Football Feed",
             collectedAtIso = nowIso,

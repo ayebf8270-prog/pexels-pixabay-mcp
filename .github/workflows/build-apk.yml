@@ -18,9 +18,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm ci
-      - run: npx --yes tsx --test src/engine/statistics.test.ts
-      - run: npx --yes tsx --test firestore.rules.test.ts
+      - run: npm install --no-audit --no-fund
+      - run: npx --yes tsx --test src/lib/http.test.ts src/server/geminiService.test.ts src/server/footballDataOrg.test.ts src/engine/statistics.test.ts firestore.rules.test.ts
       - run: npm run lint
       - run: npm run build
 
@@ -43,25 +42,60 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Prepare Release Keystore
+        id: keystore
+        run: |
+          KEYSTORE_FILE="${{ runner.temp }}/release.keystore"
+          KEY_PASS="${{ secrets.ANDROID_KEYSTORE_PASS }}"
+          if [ -z "$KEY_PASS" ]; then
+            KEY_PASS="fi-ci-${{ github.run_id }}"
+          fi
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$KEYSTORE_FILE"
+          else
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -alias football_intelligence \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEY_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=Football Intelligence, OU=Mobile, O=FootballIntelligence, L=London, C=GB"
+          fi
+          echo "path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+          echo "::add-mask::$KEY_PASS"
+          echo "pass=$KEY_PASS" >> "$GITHUB_OUTPUT"
+
       - name: Run Android Unit Tests
         working-directory: android-app
+        env:
+          FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
+          FI_BACKEND_URL: ${{ vars.FI_BACKEND_URL }}
         run: gradle testDebugUnitTest --no-daemon
 
-      - name: Build Debug APK
+      - name: Build Debug & Signed Release APKs
         working-directory: android-app
-        run: gradle assembleDebug --no-daemon
+        env:
+          FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
+          FI_BACKEND_URL: ${{ vars.FI_BACKEND_URL }}
+          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+          ANDROID_KEYSTORE_PASS: ${{ steps.keystore.outputs.pass }}
+          ANDROID_KEY_ALIAS: football_intelligence
+        run: gradle assembleDebug assembleRelease --no-daemon
 
-      - name: Upload APK Artifact
+      - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: football-intelligence-debug-apk
-          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          name: football-intelligence-apks
+          path: |
+            android-app/app/build/outputs/apk/debug/app-debug.apk
+            android-app/app/build/outputs/apk/release/app-release.apk
 
       - name: Publish APK Release
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.${{ github.run_number }}
-          name: Football Intelligence v1.2.${{ github.run_number }}
-          files: android-app/app/build/outputs/apk/debug/app-debug.apk
+          tag_name: v1.3.${{ github.run_number }}
+          name: Football Intelligence v1.3.${{ github.run_number }}
+          files: |
+            android-app/app/build/outputs/apk/debug/app-debug.apk
+            android-app/app/build/outputs/apk/release/app-release.apk
           generate_release_notes: true

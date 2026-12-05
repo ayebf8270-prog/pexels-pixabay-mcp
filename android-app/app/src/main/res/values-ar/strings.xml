@@ -22,6 +22,8 @@
     <string name="btts_label">تسجيل الفريقين</string>
     <string name="over_25_label">أكثر من 2.5 هدف</string>
     <string name="first_half_label">الشوط الأول</string>
+    <string name="double_chance_label">الفرصة المزدوجة (1X/X2/12)</string>
+    <string name="draw_no_bet_label">تعادل لا رهان (DNB)</string>
     <string name="odds_analyzer">محلل احتمالات السوق و 1xBet</string>
     <string name="overround_label">هامش المراهن</string>
     <string name="best_edge_label">أفضل أفضلية</string>
@@ -32,6 +34,11 @@
     <string name="notify_timing">توقيت التنبيه قبل المباراة</string>
     <string name="minutes_before">دقيقة قبل الانطلاق</string>
     <string name="export_json">تصدير نسخة JSON</string>
+    <string name="api_keys_section">مفاتيح البيانات المشفرة والخادم</string>
+    <string name="fd_key_label">مفتاح Football-Data.org (اختياري)</string>
+    <string name="fd_key_configured">تم حفظ المفتاح مشفراً داخل المخزن الآمن</string>
+    <string name="fd_key_not_set">غير مضبوط (يعتمد على مصدر ESPN العام)</string>
+    <string name="save_keys_btn">حفظ المفاتيح المشفرة</string>
     <string name="disclaimer">تقديرات إحصائية احتمالية وليست نتائج مضمونة.</string>
     <string name="insufficient_data">بيانات تاريخية غير كافية لتقدير موثوق.</string>
     <string name="notification_channel_name">تنبيهات ذكاء كرة القدم</string>

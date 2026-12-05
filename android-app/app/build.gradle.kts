@@ -13,15 +13,45 @@ android {
         applicationId = "com.footballintelligence.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.2.0"
+        versionCode = 2
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        val fdApiKey = (System.getenv("FOOTBALL_DATA_API_KEY") ?: "")
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        val backendUrl = (System.getenv("FI_BACKEND_URL")
+            ?: "https://ais-pre-sfitjtb7naamid3evesefd-1002677489310.europe-west2.run.app")
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+
+        buildConfigField("String", "FOOTBALL_DATA_API_KEY", "\"$fdApiKey\"")
+        buildConfigField("String", "FI_BACKEND_URL", "\"$backendUrl\"")
+    }
+
+    val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val ksPass = System.getenv("ANDROID_KEYSTORE_PASS")
+    val ksAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "football_intelligence"
+
+    signingConfigs {
+        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksPass
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            val releaseSign = signingConfigs.findByName("release")
+            if (releaseSign != null) {
+                signingConfig = releaseSign
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

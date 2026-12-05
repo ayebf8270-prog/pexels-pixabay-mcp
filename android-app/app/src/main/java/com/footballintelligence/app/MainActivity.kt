@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Home
@@ -49,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -57,6 +60,7 @@ import com.footballintelligence.app.engine.StatisticalEngine
 import com.footballintelligence.app.ui.FootballUiState
 import com.footballintelligence.app.ui.FootballViewModel
 import java.util.Locale
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
@@ -206,10 +210,19 @@ private fun MatchesTab(state: FootballUiState) {
                         Text("${m.homeTeamName} vs ${m.awayTeamName}", fontWeight = FontWeight.SemiBold)
                         Text("${m.leagueId} · ${m.status}", style = MaterialTheme.typography.bodySmall)
                     }
-                    Text(
-                        text = if (m.homeScore != null && m.awayScore != null) "${m.homeScore} - ${m.awayScore}" else "—",
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
+                        Text(
+                            text = if (m.homeScore != null && m.awayScore != null) "${m.homeScore} - ${m.awayScore}" else "—",
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (m.homeHalfScore != null && m.awayHalfScore != null) {
+                            Text(
+                                text = "HT ${m.homeHalfScore}-${m.awayHalfScore}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -295,7 +308,13 @@ private fun AnalyticsTab(state: FootballUiState, vm: FootballViewModel) {
 
 @Composable
 private fun SettingsTab(state: FootballUiState, vm: FootballViewModel) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    var fdKeyInput by remember { mutableStateOf("") }
+    var serverUrlInput by remember(state.backendServerUrl) { mutableStateOf(state.backendServerUrl) }
+
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
         Text(stringResource(R.string.language_setting), fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { vm.setLanguage("en") }) {
@@ -313,6 +332,41 @@ private fun SettingsTab(state: FootballUiState, vm: FootballViewModel) {
                 }
             }
         }
+
+        HorizontalDivider()
+        Text(stringResource(R.string.api_keys_section), fontWeight = FontWeight.Bold)
+        Text(
+            text = stringResource(
+                if (state.hasFootballDataKey) R.string.fd_key_configured else R.string.fd_key_not_set
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (state.hasFootballDataKey) Color(0xFF10B981) else Color(0xFFF59E0B)
+        )
+        OutlinedTextField(
+            value = fdKeyInput,
+            onValueChange = { fdKeyInput = it },
+            label = { Text(stringResource(R.string.fd_key_label)) },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = serverUrlInput,
+            onValueChange = { serverUrlInput = it },
+            label = { Text("Server URL") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(
+            onClick = {
+                vm.saveApiConfig(fdKeyInput, serverUrlInput)
+                fdKeyInput = ""
+            }
+        ) {
+            Text(stringResource(R.string.save_keys_btn))
+        }
+
+        HorizontalDivider()
         Button(onClick = { vm.exportBackup() }) {
             Text(stringResource(R.string.export_json))
         }
@@ -334,6 +388,13 @@ private fun KpiCard(label: String, value: String, modifier: Modifier = Modifier)
 
 @Composable
 private fun PredictionCard(pred: PredictionOutput) {
+    val dc1X = ((pred.homeWinProb + pred.drawProb) * 100).roundToInt()
+    val dcX2 = ((pred.awayWinProb + pred.drawProb) * 100).roundToInt()
+    val dc12 = ((pred.homeWinProb + pred.awayWinProb) * 100).roundToInt()
+    val dnbDenom = max(0.01, pred.homeWinProb + pred.awayWinProb)
+    val dnbH = ((pred.homeWinProb / dnbDenom) * 100).roundToInt()
+    val dnbA = ((pred.awayWinProb / dnbDenom) * 100).roundToInt()
+
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("${pred.homeTeamName} vs ${pred.awayTeamName}", fontWeight = FontWeight.SemiBold)
@@ -344,6 +405,11 @@ private fun PredictionCard(pred: PredictionOutput) {
             Text(
                 "xG ${pred.expectedHomeGoals} - ${pred.expectedAwayGoals} · BTTS ${(pred.bttsProb * 100).roundToInt()}% · O2.5 ${(pred.over25Prob * 100).roundToInt()}%",
                 style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                "${stringResource(R.string.double_chance_label)}: $dc1X% / $dcX2% / $dc12% · DNB: $dnbH% / $dnbA%",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF10B981)
             )
             if (pred.dataQuality == "insufficient") {
                 Text(stringResource(R.string.insufficient_data), color = Color(0xFFF59E0B), style = MaterialTheme.typography.labelSmall)

@@ -16,6 +16,7 @@ import com.footballintelligence.app.data.local.MatchEntity
 import com.footballintelligence.app.data.local.SecurePreferencesManager
 import com.footballintelligence.app.data.local.StandingEntity
 import com.footballintelligence.app.data.remote.EspnFootballApi
+import com.footballintelligence.app.data.remote.FootballDataApi
 import com.footballintelligence.app.data.repository.FootballRepository
 import com.footballintelligence.app.data.repository.toEngineMatch
 import com.footballintelligence.app.engine.EvaluationSummary
@@ -36,10 +37,12 @@ data class FootballUiState(
     val syncError: String? = null,
     val language: String = "en",
     val notifyMinutesBefore: Int = 30,
+    val hasFootballDataKey: Boolean = false,
+    val backendServerUrl: String = "",
     val matches: List<MatchEntity> = emptyList(),
     val standings: List<StandingEntity> = emptyList(),
     val predictions: List<PredictionOutput> = emptyList(),
-    val championSummary: EvaluationSummary = EvaluationSummary("v1.2-dixon-coles-calibrated", 0, 0.0, 0.0, 0.0),
+    val championSummary: EvaluationSummary = EvaluationSummary("v1.3-dixon-coles-selective", 0, 0.0, 0.0, 0.0),
     val baselineSummary: EvaluationSummary = EvaluationSummary("v1.0-poisson-base", 0, 0.0, 0.0, 0.0),
     val notifications: List<AppNotificationEntity> = emptyList(),
     val lastExportPreview: String? = null,
@@ -49,12 +52,18 @@ data class FootballUiState(
 class FootballViewModel(application: Application) : AndroidViewModel(application) {
     private val db = FootballDatabase.getInstance(application)
     private val prefs = SecurePreferencesManager(application)
-    private val repo = FootballRepository(db.footballDao(), EspnFootballApi.create())
+    private val repo = FootballRepository(
+        db.footballDao(),
+        EspnFootballApi.create(),
+        FootballDataApi.create()
+    )
 
     private val syncingFlow = MutableStateFlow(false)
     private val errorFlow = MutableStateFlow<String?>(null)
     private val langFlow = MutableStateFlow(prefs.getLanguage())
     private val notifyMinsFlow = MutableStateFlow(prefs.getNotifyMinutesBefore())
+    private val hasKeyFlow = MutableStateFlow(prefs.getFootballDataApiKey().isNotBlank())
+    private val backendUrlFlow = MutableStateFlow(prefs.getBackendServerUrl())
     private val championParamsFlow = MutableStateFlow(
         ModelParameters(version = prefs.getChampionVersion(), rho = prefs.getChampionRho())
     )
@@ -71,7 +80,9 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
         notifyMinsFlow,
         championParamsFlow,
         exportFlow,
-        challengerFlow
+        challengerFlow,
+        hasKeyFlow,
+        backendUrlFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val matches = values[0] as List<MatchEntity>
@@ -86,6 +97,8 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
         val params = values[7] as ModelParameters
         val exportText = values[8] as String?
         val challengerMsg = values[9] as String?
+        val hasKey = values[10] as Boolean
+        val backendUrl = values[11] as String
 
         val engineMatches = matches.map { it.toEngineMatch() }
         val completed = engineMatches.filter { it.status == "completed" }
@@ -104,6 +117,8 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
             syncError = err,
             language = lang,
             notifyMinutesBefore = mins,
+            hasFootballDataKey = hasKey,
+            backendServerUrl = backendUrl,
             matches = matches,
             standings = standings,
             predictions = preds,
@@ -116,7 +131,12 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
-        FootballUiState(language = prefs.getLanguage(), notifyMinutesBefore = prefs.getNotifyMinutesBefore())
+        FootballUiState(
+            language = prefs.getLanguage(),
+            notifyMinutesBefore = prefs.getNotifyMinutesBefore(),
+            hasFootballDataKey = prefs.getFootballDataApiKey().isNotBlank(),
+            backendServerUrl = prefs.getBackendServerUrl()
+        )
     )
 
     init {
@@ -142,7 +162,7 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             syncingFlow.value = true
             errorFlow.value = null
-            val res = repo.syncFromSources()
+            val res = repo.syncFromSources(prefs.getFootballDataApiKey())
             if (res.isFailure) {
                 errorFlow.value = res.exceptionOrNull()?.message ?: "Sync error"
             }
@@ -160,6 +180,18 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
     fun setNotifyMinutes(mins: Int) {
         prefs.setNotifyMinutesBefore(mins)
         notifyMinsFlow.value = mins
+    }
+
+    fun saveApiConfig(fdApiKeyInput: String, backendUrlInput: String) {
+        if (fdApiKeyInput.isNotBlank()) {
+            prefs.setFootballDataApiKey(fdApiKeyInput)
+        }
+        if (backendUrlInput.isNotBlank()) {
+            prefs.setBackendServerUrl(backendUrlInput)
+        }
+        hasKeyFlow.value = prefs.getFootballDataApiKey().isNotBlank()
+        backendUrlFlow.value = prefs.getBackendServerUrl()
+        syncNow()
     }
 
     fun savePrediction(pred: PredictionOutput) {

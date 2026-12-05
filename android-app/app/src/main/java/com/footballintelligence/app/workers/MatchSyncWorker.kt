@@ -12,6 +12,7 @@ import com.footballintelligence.app.data.local.AppNotificationEntity
 import com.footballintelligence.app.data.local.FootballDatabase
 import com.footballintelligence.app.data.local.SecurePreferencesManager
 import com.footballintelligence.app.data.remote.EspnFootballApi
+import com.footballintelligence.app.data.remote.FootballDataApi
 import com.footballintelligence.app.data.repository.FootballRepository
 import com.footballintelligence.app.data.repository.toEngineMatch
 import com.footballintelligence.app.engine.ModelParameters
@@ -27,9 +28,9 @@ class MatchSyncWorker(
         val db = FootballDatabase.getInstance(applicationContext)
         val dao = db.footballDao()
         val prefs = SecurePreferencesManager(applicationContext)
-        val repo = FootballRepository(dao, EspnFootballApi.create())
+        val repo = FootballRepository(dao, EspnFootballApi.create(), FootballDataApi.create())
 
-        val syncRes = repo.syncFromSources()
+        val syncRes = repo.syncFromSources(prefs.getFootballDataApiKey())
         if (syncRes.isFailure) return Result.retry()
 
         val matches = dao.getAllMatchesSnapshot().map { it.toEngineMatch() }

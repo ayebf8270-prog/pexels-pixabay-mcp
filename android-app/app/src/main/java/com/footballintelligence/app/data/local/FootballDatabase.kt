@@ -25,6 +25,8 @@ data class MatchEntity(
     val awayTeamName: String,
     val homeScore: Int?,
     val awayScore: Int?,
+    val homeHalfScore: Int? = null,
+    val awayHalfScore: Int? = null,
     val sourceId: String,
     val sourceName: String,
     val collectedAtIso: String,
@@ -111,7 +113,7 @@ interface FootballDao {
         SavedPredictionEntity::class,
         AppNotificationEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class FootballDatabase : RoomDatabase() {
@@ -127,7 +129,10 @@ abstract class FootballDatabase : RoomDatabase() {
                     context.applicationContext,
                     FootballDatabase::class.java,
                     "football_intelligence.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }
