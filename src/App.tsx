@@ -53,6 +53,7 @@ import {
   OperationType,
   testFirestoreConnection,
 } from './lib/firebase.ts';
+import { fetchJsonSafe } from './lib/http.ts';
 
 type NavTab =
   | 'dashboard'
@@ -218,9 +219,7 @@ export default function App() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/football/overview');
-      const json = (await res.json()) as OverviewPayload & { error?: string };
-      if (!res.ok) throw new Error(json.error || 'Failed to load overview');
+      const json = await fetchJsonSafe<OverviewPayload>('/api/football/overview', undefined, lang);
       setData(json);
       setIsOfflineFallback(false);
       try {
@@ -248,11 +247,7 @@ export default function App() {
   const handleRefreshLive = async () => {
     setRefreshing(true);
     try {
-      const res = await fetch('/api/football/refresh', { method: 'POST' });
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}));
-        throw new Error(j.error || 'Refresh failed');
-      }
+      await fetchJsonSafe('/api/football/refresh', { method: 'POST' }, lang);
       await loadOverview();
       setNotifications((prev) => [
         {
@@ -340,9 +335,11 @@ export default function App() {
   };
 
   const handleRunChallenger = async () => {
-    const res = await fetch('/api/models/evaluate-challenger', { method: 'POST' });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Evaluation failed');
+    const json = await fetchJsonSafe<{
+      modelReports: ModelVersionReport[];
+      evaluationHistory: EvaluatedPredictionRecord[];
+      evaluation: ChallengerEvaluationResult;
+    }>('/api/models/evaluate-challenger', { method: 'POST' }, lang);
     setData((prev) =>
       prev
         ? {

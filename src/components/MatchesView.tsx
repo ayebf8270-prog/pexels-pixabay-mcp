@@ -8,6 +8,7 @@ import type {
   MatchStatus,
 } from '../engine/types.ts';
 import { formatMatchDateTime, type TranslationBundle } from '../i18n/translations.ts';
+import { fetchJsonSafe } from '../lib/http.ts';
 
 interface LiveEstimate {
   homeWinProb: number;
@@ -74,11 +75,14 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
     setTelemetryError(null);
     setLoadingTelemetry(true);
     try {
-      const res = await fetch(
+      const data = await fetchJsonSafe<{
+        liveTelemetry?: LiveTelemetry | null;
+        liveEstimate?: LiveEstimate | null;
+      }>(
         `/api/football/match/${encodeURIComponent(match.leagueId)}/${encodeURIComponent(match.externalId)}/summary`,
+        undefined,
+        lang,
       );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Telemetry unavailable');
       setTelemetry(data.liveTelemetry ?? null);
       setLiveEstimate(data.liveEstimate ?? null);
     } catch (err) {

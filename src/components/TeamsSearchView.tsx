@@ -7,6 +7,7 @@ import type {
   TeamStandingRow,
 } from '../engine/types.ts';
 import type { TranslationBundle } from '../i18n/translations.ts';
+import { fetchJsonSafe } from '../lib/http.ts';
 
 interface SemanticResultItem {
   id: string;
@@ -62,15 +63,17 @@ export const TeamsSearchView: React.FC<TeamsSearchViewProps> = ({
     setSemanticLoading(true);
     setSemanticError(null);
     try {
-      const res = await fetch('/api/ai/semantic-match', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: semanticQuery.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Semantic search failed');
+      const data = await fetchJsonSafe<{ results?: SemanticResultItem[]; model?: string }>(
+        '/api/ai/semantic-match',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: semanticQuery.trim(), language: lang }),
+        },
+        lang,
+      );
       setSemanticResults(data.results ?? []);
-      setSemanticModel(data.model ?? 'gemini-embedding-2');
+      setSemanticModel(data.model ?? 'gemini-embedding-001');
     } catch (err) {
       setSemanticError(err instanceof Error ? err.message : 'Semantic search failed');
     } finally {

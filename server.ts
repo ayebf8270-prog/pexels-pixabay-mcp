@@ -249,12 +249,41 @@ app.post('/api/ai/research', async (req, res) => {
     const awayTeam = typeof req.body?.awayTeam === 'string' ? req.body.awayTeam.trim() : '';
     const leagueName = typeof req.body?.leagueName === 'string' ? req.body.leagueName.trim() : 'Football';
     const language = req.body?.language === 'ar' ? 'ar' : 'en';
+    let leagueId = typeof req.body?.leagueId === 'string' ? req.body.leagueId.trim() : undefined;
+    let externalId = typeof req.body?.externalId === 'string' ? req.body.externalId.trim() : undefined;
 
     if (!homeTeam || !awayTeam) {
       return res.status(400).json({ error: 'homeTeam and awayTeam are required.' });
     }
 
-    const report = await runMatchIntelligenceResearch(homeTeam, awayTeam, leagueName, language);
+    if (!leagueId || !externalId) {
+      try {
+        const dataset = await ensureDataset();
+        const hLow = homeTeam.toLowerCase();
+        const aLow = awayTeam.toLowerCase();
+        const matched = dataset.matches.find(
+          (m) =>
+            m.homeTeamName.toLowerCase() === hLow &&
+            m.awayTeamName.toLowerCase() === aLow &&
+            (!leagueId || m.leagueId === leagueId),
+        );
+        if (matched) {
+          leagueId = matched.leagueId;
+          externalId = matched.externalId;
+        }
+      } catch {
+        // Proceed without cached dataset match IDs
+      }
+    }
+
+    const report = await runMatchIntelligenceResearch({
+      homeTeam,
+      awayTeam,
+      leagueName,
+      leagueId,
+      externalId,
+      language,
+    });
     res.json(report);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Match intelligence research failed';
@@ -343,6 +372,10 @@ app.get('/api/export/:format', async (req, res) => {
 });
 
 async function startServer() {
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
+
   const port = Number(process.env.PORT || 3000);
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

@@ -8,6 +8,7 @@ import type {
   MatchPrediction,
 } from '../engine/types.ts';
 import { formatMatchDateTime, type TranslationBundle } from '../i18n/translations.ts';
+import { fetchJsonSafe } from '../lib/http.ts';
 
 interface ResearchResult {
   query: string;
@@ -101,18 +102,22 @@ export const PredictionCenterView: React.FC<PredictionCenterViewProps> = ({
     setResearchLoading(true);
     setResearchError(null);
     try {
-      const res = await fetch('/api/ai/research', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          homeTeam: activePrediction.homeTeamName,
-          awayTeam: activePrediction.awayTeamName,
-          leagueName: getLeagueName(activePrediction.leagueId),
-          language: lang,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Research failed');
+      const data = await fetchJsonSafe<ResearchResult>(
+        '/api/ai/research',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            homeTeam: activePrediction.homeTeamName,
+            awayTeam: activePrediction.awayTeamName,
+            leagueName: getLeagueName(activePrediction.leagueId),
+            leagueId: activePrediction.leagueId,
+            externalId: activeMatch?.externalId,
+            language: lang,
+          }),
+        },
+        lang,
+      );
       setResearchReport(data);
     } catch (err) {
       setResearchError(err instanceof Error ? err.message : 'Research request failed');
