@@ -271,7 +271,10 @@ export const PredictionCenterView: React.FC<PredictionCenterViewProps> = ({
                     key={`${s.homeGoals}-${s.awayGoals}`}
                     className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-center"
                   >
-                    <div className="text-sm font-semibold font-mono-tabular text-slate-900 dark:text-slate-100">
+                    <div
+                      dir="ltr"
+                      className="text-sm font-semibold font-mono-tabular text-slate-900 dark:text-slate-100"
+                    >
                       {s.homeGoals} – {s.awayGoals}
                     </div>
                     <div className="text-xs font-mono-tabular text-emerald-600 dark:text-emerald-400">
@@ -287,39 +290,39 @@ export const PredictionCenterView: React.FC<PredictionCenterViewProps> = ({
                 {t.overUnder} & {t.firstHalf}
               </div>
               <div className="space-y-2 font-mono-tabular">
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-3">
                   <span className="text-slate-500 dark:text-slate-400">Over 1.5 / 2.5 / 3.5</span>
-                  <span className="text-slate-900 dark:text-slate-100">
+                  <span className="text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0" dir="ltr">
                     {(activePrediction.over15Prob * 100).toFixed(1)}% ·{' '}
                     {(activePrediction.over25Prob * 100).toFixed(1)}% ·{' '}
                     {(activePrediction.over35Prob * 100).toFixed(1)}%
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-3">
                   <span className="text-slate-500 dark:text-slate-400">{t.btts}</span>
-                  <span className="text-slate-900 dark:text-slate-100">
+                  <span className="text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
                     {(activePrediction.bttsProb * 100).toFixed(1)}%
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-3">
                   <span className="text-slate-500 dark:text-slate-400">{t.firstHalf} (1/X/2)</span>
-                  <span className="text-slate-900 dark:text-slate-100">
+                  <span className="text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0" dir="ltr">
                     {(activePrediction.firstHalfHomeProb * 100).toFixed(0)}% /{' '}
                     {(activePrediction.firstHalfDrawProb * 100).toFixed(0)}% /{' '}
                     {(activePrediction.firstHalfAwayProb * 100).toFixed(0)}%
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-3">
                   <span className="text-slate-500 dark:text-slate-400">{t.doubleChanceTitle}</span>
-                  <span className="text-slate-900 dark:text-slate-100" dir="ltr">
+                  <span className="text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0" dir="ltr">
                     {((activePrediction.homeWinProb + activePrediction.drawProb) * 100).toFixed(1)}% /{' '}
                     {((activePrediction.awayWinProb + activePrediction.drawProb) * 100).toFixed(1)}% /{' '}
                     {((activePrediction.homeWinProb + activePrediction.awayWinProb) * 100).toFixed(1)}%
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-3">
                   <span className="text-slate-500 dark:text-slate-400">{t.drawNoBetTitle}</span>
-                  <span className="text-slate-900 dark:text-slate-100" dir="ltr">
+                  <span className="text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0" dir="ltr">
                     {(
                       (activePrediction.homeWinProb /
                         Math.max(0.01, activePrediction.homeWinProb + activePrediction.awayWinProb)) *
@@ -334,9 +337,9 @@ export const PredictionCenterView: React.FC<PredictionCenterViewProps> = ({
                     %
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-3">
                   <span className="text-slate-500 dark:text-slate-400">{t.h2hTitle}</span>
-                  <span className="text-slate-900 dark:text-slate-100">
+                  <span className="text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0" dir="ltr">
                     {activePrediction.h2hSummary.played}M ({activePrediction.h2hSummary.homeWins}W-
                     {activePrediction.h2hSummary.draws}D-{activePrediction.h2hSummary.awayWins}L)
                   </span>
