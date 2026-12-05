@@ -25,13 +25,13 @@ data class EngineMatch(
 )
 
 data class ModelParameters(
-    val version: String = "v1.2-dixon-coles-calibrated",
+    val version: String = "v1.3-dixon-coles-selective",
     val rho: Double = -0.11,
-    val homeAdvantageElo: Double = 65.0,
-    val homeGoalBoost: Double = 1.14,
-    val eloBlendWeight: Double = 0.25,
-    val timeDecayHalfLifeDays: Double = 60.0,
-    val shrinkagePriorMatches: Double = 6.0
+    val homeAdvantageElo: Double = 35.0,
+    val homeGoalBoost: Double = 1.12,
+    val eloBlendWeight: Double = 0.30,
+    val timeDecayHalfLifeDays: Double = 75.0,
+    val shrinkagePriorMatches: Double = 3.0
 )
 
 data class ScorelineProb(val homeGoals: Int, val awayGoals: Int, val probability: Double)

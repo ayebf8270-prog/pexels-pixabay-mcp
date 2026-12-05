@@ -247,6 +247,16 @@ export interface LeaguePerformanceMetric {
   brierScore: number;
 }
 
+export interface ConfidenceTierMetric {
+  tierKey: 'all' | 'p50' | 'p55' | 'p60' | 'dc78';
+  marketType: '1X2' | 'DC';
+  minProbThreshold: number;
+  matchesCount: number;
+  coveragePct: number;
+  accuracy: number;
+  logLoss: number;
+}
+
 export interface ModelVersionReport {
   modelVersion: string;
   parameters: ModelParameters;
@@ -259,6 +269,7 @@ export interface ModelVersionReport {
   calibrationBins: CalibrationBin[];
   perOutcome: OutcomePrecisionRecall[];
   byLeague: LeaguePerformanceMetric[];
+  confidenceTiers?: ConfidenceTierMetric[];
   isActiveChampion: boolean;
 }
 

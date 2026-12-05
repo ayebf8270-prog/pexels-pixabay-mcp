@@ -148,6 +148,11 @@ export interface TranslationBundle {
   accuracyCol: string;
   loadingData: string;
   errorPrefix: string;
+  confidenceTiersTitle: string;
+  confidenceTiersSubtitle: string;
+  doubleChanceTitle: string;
+  drawNoBetTitle: string;
+  selectiveQualifiedBadge: string;
 }
 
 const EN: TranslationBundle = {
@@ -298,6 +303,11 @@ const EN: TranslationBundle = {
   accuracyCol: 'Accuracy',
   loadingData: 'Loading football intelligence data...',
   errorPrefix: 'Error',
+  confidenceTiersTitle: 'Selective Confidence Tiers (Accuracy vs Coverage)',
+  confidenceTiersSubtitle: 'Raw 1X2 across every fixture averages ~50–52% due to draws. Filtering only high-confidence picks (>=55%) or Double Chance (>=78%) raises verified out-of-sample hit rate.',
+  doubleChanceTitle: 'Double Chance (1X / X2 / 12)',
+  drawNoBetTitle: 'Draw No Bet (DNB)',
+  selectiveQualifiedBadge: 'Selective High-Confidence (>=55%)',
 };
 
 const AR: TranslationBundle = {
@@ -448,6 +458,11 @@ const AR: TranslationBundle = {
   accuracyCol: 'نسبة الصواب',
   loadingData: 'جارٍ تحميل بيانات ذكاء كرة القدم...',
   errorPrefix: 'خطأ',
+  confidenceTiersTitle: 'مستويات الثقة الانتقائية (الدقة مقابل التغطية)',
+  confidenceTiersSubtitle: 'دقة 1X2 عبر جميع المباريات تقارب 50–52% بسبب التعادلات؛ بينما انتقاء المباريات عالية الثقة (>=55%) أو الفرصة المزدوجة (>=78%) يرفع الدقة الفعلية خارج العينة.',
+  doubleChanceTitle: 'الفرصة المزدوجة (1X / X2 / 12)',
+  drawNoBetTitle: 'تعادل لا رهان (DNB)',
+  selectiveQualifiedBadge: 'مرشح انتقائي عالي الثقة (>=55%)',
 };
 
 export function getTranslations(lang: Language): TranslationBundle {

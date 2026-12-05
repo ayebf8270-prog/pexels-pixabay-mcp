@@ -156,6 +156,50 @@ export const ModelLabView: React.FC<ModelLabViewProps> = ({
         </table>
       </section>
 
+      {/* Selective Confidence Tiers (Accuracy vs Coverage) */}
+      {championReport?.confidenceTiers && championReport.confidenceTiers.length > 0 && (
+        <section className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              {t.confidenceTiersTitle}
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {t.confidenceTiersSubtitle}
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            {championReport.confidenceTiers.map((tier) => {
+              const tierLabel =
+                tier.tierKey === 'all'
+                  ? '1X2 All (100%)'
+                  : tier.tierKey === 'p50'
+                    ? '1X2 >= 50%'
+                    : tier.tierKey === 'p55'
+                      ? '1X2 >= 55%'
+                      : tier.tierKey === 'p60'
+                        ? '1X2 >= 60%'
+                        : 'Double Chance >= 78%';
+              return (
+                <div
+                  key={tier.tierKey}
+                  className="p-4 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1"
+                >
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400" dir="ltr">
+                    {tierLabel}
+                  </div>
+                  <div className="text-2xl font-semibold font-mono-tabular text-emerald-600 dark:text-emerald-400">
+                    {(tier.accuracy * 100).toFixed(1)}%
+                  </div>
+                  <div className="text-xs font-mono-tabular text-slate-600 dark:text-slate-300">
+                    {tier.matchesCount} {t.completedMatchesTitle} ({tier.coveragePct.toFixed(1)}%)
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Calibration Curve + League & Outcome Metrics */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <section className="lg:col-span-5 p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">

@@ -10,13 +10,13 @@ import type {
 } from './types.ts';
 
 export const DEFAULT_CHAMPION_PARAMS: ModelParameters = {
-  version: 'v1.2-dixon-coles-calibrated',
+  version: 'v1.3-dixon-coles-selective',
   rho: -0.11,
-  homeAdvantageElo: 65,
-  homeGoalBoost: 1.14,
-  eloBlendWeight: 0.25,
-  timeDecayHalfLifeDays: 60,
-  shrinkagePriorMatches: 6,
+  homeAdvantageElo: 35,
+  homeGoalBoost: 1.12,
+  eloBlendWeight: 0.3,
+  timeDecayHalfLifeDays: 75,
+  shrinkagePriorMatches: 3,
 };
 
 export const BASELINE_POISSON_PARAMS: ModelParameters = {

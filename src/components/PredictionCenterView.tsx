@@ -310,12 +310,47 @@ export const PredictionCenterView: React.FC<PredictionCenterViewProps> = ({
                   </span>
                 </div>
                 <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">{t.doubleChanceTitle}</span>
+                  <span className="text-slate-900 dark:text-slate-100" dir="ltr">
+                    {((activePrediction.homeWinProb + activePrediction.drawProb) * 100).toFixed(1)}% /{' '}
+                    {((activePrediction.awayWinProb + activePrediction.drawProb) * 100).toFixed(1)}% /{' '}
+                    {((activePrediction.homeWinProb + activePrediction.awayWinProb) * 100).toFixed(1)}%
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">{t.drawNoBetTitle}</span>
+                  <span className="text-slate-900 dark:text-slate-100" dir="ltr">
+                    {(
+                      (activePrediction.homeWinProb /
+                        Math.max(0.01, activePrediction.homeWinProb + activePrediction.awayWinProb)) *
+                      100
+                    ).toFixed(1)}
+                    % /{' '}
+                    {(
+                      (activePrediction.awayWinProb /
+                        Math.max(0.01, activePrediction.homeWinProb + activePrediction.awayWinProb)) *
+                      100
+                    ).toFixed(1)}
+                    %
+                  </span>
+                </div>
+                <div className="flex justify-between">
                   <span className="text-slate-500 dark:text-slate-400">{t.h2hTitle}</span>
                   <span className="text-slate-900 dark:text-slate-100">
                     {activePrediction.h2hSummary.played}M ({activePrediction.h2hSummary.homeWins}W-
                     {activePrediction.h2hSummary.draws}D-{activePrediction.h2hSummary.awayWins}L)
                   </span>
                 </div>
+                {Math.max(
+                  activePrediction.homeWinProb,
+                  activePrediction.drawProb,
+                  activePrediction.awayWinProb,
+                ) >= 0.55 &&
+                  activePrediction.dataQuality === 'high' && (
+                    <div className="pt-1 text-emerald-600 dark:text-emerald-400 font-semibold font-sans">
+                      {t.selectiveQualifiedBadge}
+                    </div>
+                  )}
               </div>
             </div>
           </div>

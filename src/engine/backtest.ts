@@ -8,6 +8,7 @@ import {
 import type {
   CalibrationBin,
   ChallengerEvaluationResult,
+  ConfidenceTierMetric,
   EvaluatedPredictionRecord,
   FootballMatch,
   LeaguePerformanceMetric,
@@ -329,6 +330,59 @@ export function runChronologicalBacktest(
     };
   });
 
+  const makeTier = (
+    tierKey: ConfidenceTierMetric['tierKey'],
+    threshold: number,
+  ): ConfidenceTierMetric => {
+    const sub = records.filter(
+      (r) => Math.max(r.homeWinProb, r.drawProb, r.awayWinProb) >= threshold,
+    );
+    const cnt = sub.length;
+    return {
+      tierKey,
+      marketType: '1X2',
+      minProbThreshold: threshold,
+      matchesCount: cnt,
+      coveragePct: n > 0 ? roundTo((cnt / n) * 100, 1) : 0,
+      accuracy: cnt > 0 ? roundTo(sub.filter((r) => r.isCorrect).length / cnt, 4) : 0,
+      logLoss: cnt > 0 ? roundTo(sub.reduce((a, r) => a + r.logLoss, 0) / cnt, 4) : 0,
+    };
+  };
+
+  const dcSub = records
+    .map((r) => {
+      const sorted = [
+        { k: 'H' as OutcomeCode, p: r.homeWinProb },
+        { k: 'D' as OutcomeCode, p: r.drawProb },
+        { k: 'A' as OutcomeCode, p: r.awayWinProb },
+      ].sort((a, b) => b.p - a.p);
+      const dcProb = sorted[0].p + sorted[1].p;
+      const hit = sorted[0].k === r.actualOutcome || sorted[1].k === r.actualOutcome;
+      return { dcProb, hit };
+    })
+    .filter((x) => x.dcProb >= 0.78);
+
+  const dcTier: ConfidenceTierMetric = {
+    tierKey: 'dc78',
+    marketType: 'DC',
+    minProbThreshold: 0.78,
+    matchesCount: dcSub.length,
+    coveragePct: n > 0 ? roundTo((dcSub.length / n) * 100, 1) : 0,
+    accuracy:
+      dcSub.length > 0
+        ? roundTo(dcSub.filter((x) => x.hit).length / dcSub.length, 4)
+        : 0,
+    logLoss,
+  };
+
+  const confidenceTiers: ConfidenceTierMetric[] = [
+    makeTier('all', 0),
+    makeTier('p50', 0.5),
+    makeTier('p55', 0.55),
+    makeTier('p60', 0.6),
+    dcTier,
+  ];
+
   const evaluableCount = Math.max(1, completed.length - minWarmupMatches);
   const coveragePct = roundTo(Math.min(1, n / evaluableCount) * 100, 1);
 
@@ -345,6 +399,7 @@ export function runChronologicalBacktest(
       calibrationBins,
       perOutcome,
       byLeague,
+      confidenceTiers,
       isActiveChampion,
     },
     records: records.reverse(),

@@ -110,6 +110,7 @@ test('chronological backtest prevents data leakage and computes valid Log Loss /
   assert.ok(report.logLoss > 0 && report.logLoss < 2.5);
   assert.ok(report.brierScore >= 0 && report.brierScore <= 2);
   assert.ok(report.accuracy >= 0 && report.accuracy <= 1);
+  assert.ok(Array.isArray(report.confidenceTiers) && report.confidenceTiers.length === 5);
   assert.equal(
     computeBrierScore({ H: 1, D: 0, A: 0 }, 'H'),
     0,
