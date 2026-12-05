@@ -88,11 +88,12 @@ class FootballRepository(
 
         // Dual-source enrichment from Football-Data.org v4 when key is provided
         val trimmedKey = footballDataApiKey.trim()
-        if (footballDataApi != null && trimmedKey.isNotEmpty()) {
+        val fdApi = footballDataApi
+        if (fdApi != null && trimmedKey.isNotEmpty()) {
             for (league in trackedLeagues) {
                 val code = FootballDataApi.toCompetitionCode(league) ?: continue
                 runCatching {
-                    val fdRes = footballDataApi.getCompetitionMatches(code, trimmedKey)
+                    val fdRes = fdApi.getCompetitionMatches(code, trimmedKey)
                     fdRes.matches?.forEach { fdMatch ->
                         mergeFootballDataMatch(existingMap, fdMatch, league, nowIso)
                     }
