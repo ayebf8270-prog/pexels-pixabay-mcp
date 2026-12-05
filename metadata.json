@@ -1,0 +1,8 @@
+{
+  "name": "Football Intelligence",
+  "description": "Professional bilingual (Arabic/English) football statistical analysis, Dixon-Coles & Elo prediction engine, live match monitor, chronological model evaluation lab, and Android APK platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

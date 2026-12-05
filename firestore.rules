@@ -1,0 +1,155 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'language', 'notifyMinutesBefore', 'notifyLiveEvents', 'notifyEvaluations', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'language', 'notifyMinutesBefore', 'notifyLiveEvents', 'notifyEvaluations', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.language in ['en', 'ar']
+        && data.notifyMinutesBefore is number
+        && data.notifyMinutesBefore >= 5
+        && data.notifyMinutesBefore <= 240
+        && data.notifyLiveEvents is bool
+        && data.notifyEvaluations is bool
+        && data.updatedAt is string
+        && data.updatedAt.size() >= 10
+        && data.updatedAt.size() <= 64;
+    }
+
+    function isValidSavedPrediction(data, userId, predictionId) {
+      let probSum = data.homeWinProb + data.drawProb + data.awayWinProb;
+      return data.keys().hasAll([
+          'id', 'userId', 'matchId', 'leagueId', 'homeTeam', 'awayTeam',
+          'kickoffIso', 'modelVersion', 'homeWinProb', 'drawProb', 'awayWinProb',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'matchId', 'leagueId', 'homeTeam', 'awayTeam',
+          'kickoffIso', 'modelVersion', 'homeWinProb', 'drawProb', 'awayWinProb',
+          'expectedHomeGoals', 'expectedAwayGoals', 'bttsProb', 'over25Prob',
+          'status', 'actualOutcome', 'brierScore', 'logLoss', 'createdAt', 'updatedAt'
+        ])
+        && data.id == predictionId
+        && isValidId(data.id)
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.matchId is string && data.matchId.size() >= 1 && data.matchId.size() <= 128
+        && data.leagueId is string && data.leagueId.size() >= 1 && data.leagueId.size() <= 64
+        && data.homeTeam is string && data.homeTeam.size() >= 1 && data.homeTeam.size() <= 120
+        && data.awayTeam is string && data.awayTeam.size() >= 1 && data.awayTeam.size() <= 120
+        && data.kickoffIso is string && data.kickoffIso.size() >= 10 && data.kickoffIso.size() <= 64
+        && data.modelVersion is string && data.modelVersion.size() >= 1 && data.modelVersion.size() <= 64
+        && data.homeWinProb is number && data.homeWinProb >= 0 && data.homeWinProb <= 1
+        && data.drawProb is number && data.drawProb >= 0 && data.drawProb <= 1
+        && data.awayWinProb is number && data.awayWinProb >= 0 && data.awayWinProb <= 1
+        && probSum >= 0.98 && probSum <= 1.02
+        && (!('expectedHomeGoals' in data) || (data.expectedHomeGoals is number && data.expectedHomeGoals >= 0 && data.expectedHomeGoals <= 15))
+        && (!('expectedAwayGoals' in data) || (data.expectedAwayGoals is number && data.expectedAwayGoals <= 15 && data.expectedAwayGoals >= 0))
+        && (!('bttsProb' in data) || (data.bttsProb is number && data.bttsProb >= 0 && data.bttsProb <= 1))
+        && (!('over25Prob' in data) || (data.over25Prob is number && data.over25Prob >= 0 && data.over25Prob <= 1))
+        && data.status in ['pending', 'evaluated']
+        && (!('actualOutcome' in data) || data.actualOutcome in ['H', 'D', 'A', 'NONE'])
+        && (!('brierScore' in data) || (data.brierScore is number && data.brierScore >= 0 && data.brierScore <= 3))
+        && (!('logLoss' in data) || (data.logLoss is number && data.logLoss >= 0 && data.logLoss <= 20))
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidWatchlistTeam(data, userId, teamId) {
+      return data.keys().hasAll(['teamId', 'userId', 'teamName', 'leagueId', 'createdAt'])
+        && data.keys().hasOnly(['teamId', 'userId', 'teamName', 'leagueId', 'createdAt'])
+        && data.teamId == teamId
+        && isValidId(data.teamId)
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 120
+        && data.leagueId is string && data.leagueId.size() >= 1 && data.leagueId.size() <= 64
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64;
+    }
+
+    // Read-only startup connectivity check document
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Owner-isolated user settings
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId);
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'language', 'notifyMinutesBefore', 'notifyLiveEvents', 'notifyEvaluations', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /savedPredictions/{predictionId} {
+        allow get: if isValidId(userId) && isValidId(predictionId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(predictionId)
+          && isVerifiedOwner(userId)
+          && isValidSavedPrediction(incoming(), userId, predictionId)
+          && incoming().status == 'pending';
+        allow update: if isValidId(userId)
+          && isValidId(predictionId)
+          && isVerifiedOwner(userId)
+          && isValidSavedPrediction(incoming(), userId, predictionId)
+          && existing().status != 'evaluated'
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().matchId == existing().matchId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'actualOutcome', 'brierScore', 'logLoss', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(predictionId) && isVerifiedOwner(userId);
+      }
+
+      match /watchlist/{teamId} {
+        allow get: if isValidId(userId) && isValidId(teamId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(teamId)
+          && isVerifiedOwner(userId)
+          && isValidWatchlistTeam(incoming(), userId, teamId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(teamId) && isVerifiedOwner(userId);
+      }
+    }
+  }
+}

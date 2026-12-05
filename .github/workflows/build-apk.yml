@@ -1,0 +1,67 @@
+name: Build Football Intelligence Android APK & Run Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  web-and-engine-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npx --yes tsx --test src/engine/statistics.test.ts
+      - run: npx --yes tsx --test firestore.rules.test.ts
+      - run: npm run lint
+      - run: npm run build
+
+  android-apk-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Run Android Unit Tests
+        working-directory: android-app
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Build Debug APK
+        working-directory: android-app
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: football-intelligence-debug-apk
+          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK Release
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.2.${{ github.run_number }}
+          name: Football Intelligence v1.2.${{ github.run_number }}
+          files: android-app/app/build/outputs/apk/debug/app-debug.apk
+          generate_release_notes: true

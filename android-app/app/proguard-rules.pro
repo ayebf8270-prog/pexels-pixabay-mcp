@@ -1,0 +1,2 @@
+-keep class com.footballintelligence.app.data.remote.** { *; }
+-keep class com.footballintelligence.app.data.local.** { *; }

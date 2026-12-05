@@ -1,0 +1,74 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Personal preferences and notification timing settings for Football Intelligence.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "language": { "type": "string", "enum": ["en", "ar"], "minLength": 2, "maxLength": 5 },
+        "notifyMinutesBefore": { "type": "number" },
+        "notifyLiveEvents": { "type": "boolean" },
+        "notifyEvaluations": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["uid", "language", "notifyMinutesBefore", "notifyLiveEvents", "notifyEvaluations", "updatedAt"]
+    },
+    "SavedPrediction": {
+      "title": "SavedPrediction",
+      "description": "Pre-kickoff prediction snapshot with probabilities, model version, optional bookmaker odds, and post-match evaluation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "matchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "leagueId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "homeTeam": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "awayTeam": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "kickoffIso": { "type": "string", "maxLength": 64 },
+        "modelVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "homeWinProb": { "type": "number" },
+        "drawProb": { "type": "number" },
+        "awayWinProb": { "type": "number" },
+        "expectedHomeGoals": { "type": "number" },
+        "expectedAwayGoals": { "type": "number" },
+        "bttsProb": { "type": "number" },
+        "over25Prob": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "evaluated"] },
+        "actualOutcome": { "type": "string", "enum": ["H", "D", "A", "NONE"] },
+        "brierScore": { "type": "number" },
+        "logLoss": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "userId", "matchId", "leagueId", "homeTeam", "awayTeam", "kickoffIso", "modelVersion", "homeWinProb", "drawProb", "awayWinProb", "status", "createdAt", "updatedAt"]
+    },
+    "WatchlistTeam": {
+      "title": "WatchlistTeam",
+      "description": "Tracked football team for live alerts and pre-match briefings.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teamName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "leagueId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["teamId", "userId", "teamName", "leagueId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User preferences and notification timing settings isolated per owner."
+    },
+    "/users/{userId}/savedPredictions/{predictionId}": {
+      "schema": { "$ref": "#/entities/SavedPrediction" },
+      "description": "Pre-kickoff predictions and post-match evaluations owned by the user."
+    },
+    "/users/{userId}/watchlist/{teamId}": {
+      "schema": { "$ref": "#/entities/WatchlistTeam" },
+      "description": "Teams followed by the user for alerts."
+    }
+  }
+}

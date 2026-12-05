@@ -1,0 +1,184 @@
+package com.footballintelligence.app.data.repository
+
+import com.footballintelligence.app.data.local.AppNotificationEntity
+import com.footballintelligence.app.data.local.FootballDao
+import com.footballintelligence.app.data.local.MatchEntity
+import com.footballintelligence.app.data.local.SavedPredictionEntity
+import com.footballintelligence.app.data.local.StandingEntity
+import com.footballintelligence.app.data.remote.EspnEventDto
+import com.footballintelligence.app.data.remote.EspnFootballApi
+import com.footballintelligence.app.engine.EngineMatch
+import com.footballintelligence.app.engine.PredictionOutput
+import com.google.gson.GsonBuilder
+import kotlinx.coroutines.flow.Flow
+import java.time.Instant
+
+class FootballRepository(
+    private val dao: FootballDao,
+    private val api: EspnFootballApi
+) {
+    private val trackedLeagues = listOf("eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.champions")
+
+    fun observeMatches(): Flow<List<MatchEntity>> = dao.observeAllMatches()
+    fun observeStandings(): Flow<List<StandingEntity>> = dao.observeStandings()
+    fun observeSavedPredictions(): Flow<List<SavedPredictionEntity>> = dao.observeSavedPredictions()
+    fun observeNotifications(): Flow<List<AppNotificationEntity>> = dao.observeNotifications()
+
+    suspend fun syncFromSources(): Result<Int> = runCatching {
+        val nowIso = Instant.now().toString()
+        val existingMap = dao.getAllMatchesSnapshot().associateBy { it.id }.toMutableMap()
+        val standingRows = mutableListOf<StandingEntity>()
+
+        for (league in trackedLeagues) {
+            runCatching {
+                val sb = api.getScoreboard(league)
+                sb.events?.forEach { ev ->
+                    parseEvent(ev, league, nowIso)?.let { incoming ->
+                        val prev = existingMap[incoming.id]
+                        if (prev == null || !(prev.status == "completed" && prev.validationStatus == "verified")) {
+                            existingMap[incoming.id] = incoming
+                        }
+                    }
+                }
+
+                val st = api.getStandings(league)
+                val entries = st.children?.firstOrNull()?.standings?.entries.orEmpty()
+                entries.forEachIndexed { idx, entry ->
+                    val rawId = entry.team?.id ?: return@forEachIndexed
+                    fun statVal(n: String): Int =
+                        entry.stats?.firstOrNull { it.name == n }?.value?.toInt() ?: 0
+                    standingRows.add(
+                        StandingEntity(
+                            teamId = "$league:$rawId",
+                            leagueId = league,
+                            rank = statVal("rank").takeIf { it > 0 } ?: (idx + 1),
+                            teamName = entry.team.displayName ?: entry.team.shortDisplayName ?: rawId,
+                            played = statVal("gamesPlayed"),
+                            wins = statVal("wins"),
+                            draws = statVal("ties"),
+                            losses = statVal("losses"),
+                            goalDiff = statVal("pointDifferential"),
+                            points = statVal("points")
+                        )
+                    )
+                }
+
+                // Fetch season history for top 6 teams per league for Dixon-Coles calibration
+                entries.take(6).forEach { entry ->
+                    val rawId = entry.team?.id ?: return@forEach
+                    runCatching {
+                        val sched = api.getTeamSchedule(league, rawId)
+                        sched.events?.forEach { ev ->
+                            parseEvent(ev, league, nowIso)?.let { incoming ->
+                                val prev = existingMap[incoming.id]
+                                if (prev == null || !(prev.status == "completed" && prev.validationStatus == "verified")) {
+                                    existingMap[incoming.id] = incoming
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val allMatches = existingMap.values.toList()
+        if (allMatches.isNotEmpty()) dao.upsertMatches(allMatches)
+        if (standingRows.isNotEmpty()) dao.upsertStandings(standingRows)
+        allMatches.size
+    }
+
+    suspend fun savePrediction(pred: PredictionOutput) {
+        dao.upsertPrediction(
+            SavedPredictionEntity(
+                matchId = pred.matchId,
+                leagueId = pred.leagueId,
+                homeTeamName = pred.homeTeamName,
+                awayTeamName = pred.awayTeamName,
+                kickoffEpochMs = pred.kickoffEpochMs,
+                modelVersion = pred.modelVersion,
+                homeWinProb = pred.homeWinProb,
+                drawProb = pred.drawProb,
+                awayWinProb = pred.awayWinProb,
+                expectedHomeGoals = pred.expectedHomeGoals,
+                expectedAwayGoals = pred.expectedAwayGoals,
+                savedAtEpochMs = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun insertNotification(item: AppNotificationEntity) {
+        dao.insertNotification(item)
+    }
+
+    suspend fun exportBackupJson(): String {
+        val matches = dao.getAllMatchesSnapshot()
+        val gson = GsonBuilder().setPrettyPrinting().create()
+        return gson.toJson(mapOf("exportedAt" to Instant.now().toString(), "matches" to matches))
+    }
+
+    private fun parseEvent(ev: EspnEventDto, leagueId: String, nowIso: String): MatchEntity? {
+        val extId = ev.id ?: return null
+        val comp = ev.competitions?.firstOrNull() ?: return null
+        val competitors = comp.competitors ?: return null
+        if (competitors.size < 2) return null
+
+        val home = competitors.firstOrNull { it.homeAway == "home" } ?: competitors[0]
+        val away = competitors.firstOrNull { it.homeAway == "away" } ?: competitors[1]
+        val hTeamId = home.team?.id ?: return null
+        val aTeamId = away.team?.id ?: return null
+
+        val stObj = comp.status ?: ev.status
+        val state = stObj?.type?.state?.lowercase().orEmpty()
+        val typeName = stObj?.type?.name?.uppercase().orEmpty()
+        val status = when {
+            state == "in" || typeName.contains("PROGRESS") || typeName.contains("HALF") -> "live"
+            state == "post" || typeName.contains("FULL") || typeName.contains("FINAL") -> "completed"
+            else -> "scheduled"
+        }
+
+        fun extractScore(raw: com.google.gson.JsonElement?): Int? {
+            if (status == "scheduled" || raw == null || raw.isJsonNull) return null
+            return runCatching {
+                if (raw.isJsonObject) raw.asJsonObject.get("value")?.asInt
+                else raw.asString.toDouble().toInt()
+            }.getOrNull()
+        }
+
+        val kickoffMs = runCatching { Instant.parse(ev.date).toEpochMilli() }
+            .getOrElse { System.currentTimeMillis() }
+
+        return MatchEntity(
+            id = "$leagueId:$extId",
+            externalId = extId,
+            leagueId = leagueId,
+            kickoffEpochMs = kickoffMs,
+            status = status,
+            homeTeamId = "$leagueId:$hTeamId",
+            homeTeamName = home.team.displayName ?: home.team.shortDisplayName ?: hTeamId,
+            awayTeamId = "$leagueId:$aTeamId",
+            awayTeamName = away.team.displayName ?: away.team.shortDisplayName ?: aTeamId,
+            homeScore = extractScore(home.score),
+            awayScore = extractScore(away.score),
+            sourceId = "espn-public-soccer",
+            sourceName = "ESPN Public Football Feed",
+            collectedAtIso = nowIso,
+            updatedAtIso = nowIso,
+            validationStatus = if (status == "completed") "verified" else "partial"
+        )
+    }
+}
+
+fun MatchEntity.toEngineMatch(): EngineMatch = EngineMatch(
+    id = id,
+    leagueId = leagueId,
+    kickoffEpochMs = kickoffEpochMs,
+    status = status,
+    homeTeamId = homeTeamId,
+    homeTeamName = homeTeamName,
+    awayTeamId = awayTeamId,
+    awayTeamName = awayTeamName,
+    homeScore = homeScore,
+    awayScore = awayScore,
+    sourceName = sourceName,
+    validationStatus = validationStatus
+)

@@ -1,0 +1,353 @@
+package com.footballintelligence.app
+
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.footballintelligence.app.engine.PredictionOutput
+import com.footballintelligence.app.engine.StatisticalEngine
+import com.footballintelligence.app.ui.FootballUiState
+import com.footballintelligence.app.ui.FootballViewModel
+import java.util.Locale
+import kotlin.math.roundToInt
+
+class MainActivity : AppCompatActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val darkColors = darkColorScheme(
+            primary = Color(0xFF10B981),
+            background = Color(0xFF0F172A),
+            surface = Color(0xFF1E293B),
+            onPrimary = Color.White,
+            onBackground = Color(0xFFF1F5F9),
+            onSurface = Color(0xFFF1F5F9)
+        )
+        setContent {
+            MaterialTheme(colorScheme = darkColors) {
+                val vm: FootballViewModel = viewModel()
+                val state by vm.uiState.collectAsState()
+                val direction = if (state.language == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr
+                CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                    FootballIntelligenceApp(state = state, vm = vm)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FootballIntelligenceApp(state: FootballUiState, vm: FootballViewModel) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.app_name), fontWeight = FontWeight.Bold) },
+                actions = {
+                    IconButton(onClick = { vm.syncNow() }) {
+                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.sync_data))
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Default.Home, null) },
+                    label = { Text(stringResource(R.string.nav_dashboard)) }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Default.SportsSoccer, null) },
+                    label = { Text(stringResource(R.string.nav_matches)) }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Default.TrendingUp, null) },
+                    label = { Text(stringResource(R.string.nav_predictions)) }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    icon = { Icon(Icons.Default.Analytics, null) },
+                    label = { Text(stringResource(R.string.nav_analytics)) }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4 },
+                    icon = { Icon(Icons.Default.Settings, null) },
+                    label = { Text(stringResource(R.string.nav_settings)) }
+                )
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp)
+        ) {
+            if (state.syncError != null) {
+                Text(
+                    text = state.syncError,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+
+            when (selectedTab) {
+                0 -> DashboardTab(state, vm)
+                1 -> MatchesTab(state)
+                2 -> PredictionsTab(state, vm)
+                3 -> AnalyticsTab(state, vm)
+                4 -> SettingsTab(state, vm)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardTab(state: FootballUiState, vm: FootballViewModel) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KpiCard(
+                    label = stringResource(R.string.log_loss),
+                    value = String.format(Locale.US, "%.4f", state.championSummary.logLoss),
+                    modifier = Modifier.weight(1f)
+                )
+                KpiCard(
+                    label = stringResource(R.string.accuracy),
+                    value = "${(state.championSummary.accuracy * 100).roundToInt()}%",
+                    modifier = Modifier.weight(1f)
+                )
+                KpiCard(
+                    label = stringResource(R.string.matches_tracked),
+                    value = state.matches.size.toString(),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        item {
+            Button(onClick = { vm.syncNow() }, enabled = !state.isSyncing) {
+                Text(if (state.isSyncing) stringResource(R.string.syncing) else stringResource(R.string.sync_data))
+            }
+        }
+        items(state.predictions.take(8)) { pred ->
+            PredictionCard(pred)
+        }
+    }
+}
+
+@Composable
+private fun MatchesTab(state: FootballUiState) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(state.matches.take(40)) { m ->
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${m.homeTeamName} vs ${m.awayTeamName}", fontWeight = FontWeight.SemiBold)
+                        Text("${m.leagueId} · ${m.status}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(
+                        text = if (m.homeScore != null && m.awayScore != null) "${m.homeScore} - ${m.awayScore}" else "—",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PredictionsTab(state: FootballUiState, vm: FootballViewModel) {
+    val active = state.predictions.firstOrNull()
+    var homeOdds by remember { mutableStateOf("2.10") }
+    var drawOdds by remember { mutableStateOf("3.40") }
+    var awayOdds by remember { mutableStateOf("3.50") }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (active != null) {
+            item {
+                PredictionCard(active)
+                Spacer(Modifier.height(8.dp))
+                val edge = StatisticalEngine.analyzeOddsEdge(
+                    active,
+                    homeOdds.toDoubleOrNull() ?: 2.1,
+                    drawOdds.toDoubleOrNull() ?: 3.4,
+                    awayOdds.toDoubleOrNull() ?: 3.5
+                )
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.odds_analyzer), fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = homeOdds,
+                                onValueChange = { homeOdds = it },
+                                label = { Text(stringResource(R.string.home_win)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = drawOdds,
+                                onValueChange = { drawOdds = it },
+                                label = { Text(stringResource(R.string.draw)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = awayOdds,
+                                onValueChange = { awayOdds = it },
+                                label = { Text(stringResource(R.string.away_win)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Text("${stringResource(R.string.overround_label)}: ${edge.overroundPct}%")
+                        Text("${stringResource(R.string.best_edge_label)}: ${edge.bestSide} (${edge.bestEdgePct}%)")
+                        Button(onClick = { vm.savePrediction(active) }) {
+                            Text(stringResource(R.string.nav_predictions))
+                        }
+                    }
+                }
+            }
+        }
+        items(state.predictions.drop(1).take(15)) { p ->
+            PredictionCard(p)
+        }
+    }
+}
+
+@Composable
+private fun AnalyticsTab(state: FootballUiState, vm: FootballViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(state.championSummary.modelVersion, fontWeight = FontWeight.Bold)
+                Text("Evaluated: ${state.championSummary.matchesEvaluated}")
+                Text("Log Loss: ${state.championSummary.logLoss} · Brier: ${state.championSummary.brierScore}")
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("${state.baselineSummary.modelVersion}: LogLoss ${state.baselineSummary.logLoss}")
+            }
+        }
+        Button(onClick = { vm.runChallengerEvaluation() }) {
+            Text(stringResource(R.string.run_challenger))
+        }
+        state.challengerStatus?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun SettingsTab(state: FootballUiState, vm: FootballViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text(stringResource(R.string.language_setting), fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { vm.setLanguage("en") }) {
+                Text(stringResource(R.string.lang_english))
+            }
+            OutlinedButton(onClick = { vm.setLanguage("ar") }) {
+                Text(stringResource(R.string.lang_arabic))
+            }
+        }
+        Text("${stringResource(R.string.notify_timing)}: ${state.notifyMinutesBefore} ${stringResource(R.string.minutes_before)}")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(15, 30, 60).forEach { mins ->
+                OutlinedButton(onClick = { vm.setNotifyMinutes(mins) }) {
+                    Text("${mins}m")
+                }
+            }
+        }
+        Button(onClick = { vm.exportBackup() }) {
+            Text(stringResource(R.string.export_json))
+        }
+        state.lastExportPreview?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun KpiCard(label: String, value: String, modifier: Modifier = Modifier) {
+    Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(Modifier.padding(12.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall)
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun PredictionCard(pred: PredictionOutput) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("${pred.homeTeamName} vs ${pred.awayTeamName}", fontWeight = FontWeight.SemiBold)
+            Text(
+                "1: ${(pred.homeWinProb * 100).roundToInt()}% · X: ${(pred.drawProb * 100).roundToInt()}% · 2: ${(pred.awayWinProb * 100).roundToInt()}%",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                "xG ${pred.expectedHomeGoals} - ${pred.expectedAwayGoals} · BTTS ${(pred.bttsProb * 100).roundToInt()}% · O2.5 ${(pred.over25Prob * 100).roundToInt()}%",
+                style = MaterialTheme.typography.bodySmall
+            )
+            if (pred.dataQuality == "insufficient") {
+                Text(stringResource(R.string.insufficient_data), color = Color(0xFFF59E0B), style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
