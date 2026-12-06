@@ -107,4 +107,25 @@ class StatisticalEngineTest {
         val fairSum = edge.fairHomeProb + edge.fairDrawProb + edge.fairAwayProb
         assertTrue(abs(fairSum - 1.0) < 0.002)
     }
+
+    @Test
+    fun crossSourceTeamNamesUnifyWithoutClubCollision() {
+        val history = listOf(
+            EngineMatch("fd-1", "eng.1", 1_700_000_000_000L, "completed", "eng.1:fd-66", "Manchester United FC", "eng.1:fd-62", "Everton FC", 3, 0, "FD", "verified"),
+            EngineMatch("fd-2", "eng.1", 1_700_100_000_000L, "completed", "eng.1:fd-66", "Manchester United", "eng.1:fd-63", "Fulham FC", 2, 0, "FD", "verified"),
+            EngineMatch("fd-3", "eng.1", 1_700_200_000_000L, "completed", "eng.1:fd-64", "Arsenal FC", "eng.1:fd-66", "Manchester United", 0, 2, "FD", "verified"),
+            EngineMatch("fd-4", "eng.1", 1_700_300_000_000L, "completed", "eng.1:fd-65", "Manchester City FC", "eng.1:fd-62", "Everton FC", 0, 3, "FD", "verified"),
+            EngineMatch("fd-5", "eng.1", 1_700_400_000_000L, "completed", "eng.1:fd-65", "Manchester City", "eng.1:fd-63", "Fulham FC", 0, 2, "FD", "verified"),
+            EngineMatch("fd-6", "eng.1", 1_700_500_000_000L, "completed", "eng.1:fd-65", "Manchester City FC", "eng.1:fd-64", "Arsenal FC", 0, 2, "FD", "verified")
+        )
+        val upcomingUnited = EngineMatch(
+            "espn-1", "eng.1", 1_705_000_000_000L, "scheduled",
+            "eng.1:360", "Manchester United", "eng.1:382", "Manchester City",
+            null, null, "ESPN", "partial"
+        )
+        val pred = StatisticalEngine.predictMatch(upcomingUnited, history)
+        assertEquals("moderate", pred.dataQuality)
+        assertTrue(pred.homeElo > pred.awayElo)
+        assertTrue(pred.homeWinProb > pred.awayWinProb)
+    }
 }

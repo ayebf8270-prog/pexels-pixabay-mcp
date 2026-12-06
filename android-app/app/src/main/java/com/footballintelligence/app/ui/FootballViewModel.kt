@@ -103,7 +103,10 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
         val engineMatches = matches.map { it.toEngineMatch() }
         val completed = engineMatches.filter { it.status == "completed" }
         val eloMap = StatisticalEngine.computeChronologicalEloMap(completed, params)
-        val upcoming = engineMatches.filter { it.status == "scheduled" || it.status == "live" }.take(30)
+        val upcoming = engineMatches
+            .filter { it.status == "scheduled" || it.status == "live" }
+            .sortedBy { it.kickoffEpochMs }
+            .take(30)
         val preds = upcoming.map { StatisticalEngine.predictMatch(it, completed, params, eloMap) }
 
         val champSummary = StatisticalEngine.evaluateChronological(completed, params)

@@ -3,7 +3,7 @@
     <string name="nav_dashboard">الرئيسية</string>
     <string name="nav_matches">المباريات</string>
     <string name="nav_predictions">التوقعات</string>
-    <string name="nav_analytics">مختبر النماذج</string>
+    <string name="nav_analytics">المختبر</string>
     <string name="nav_settings">الإعدادات</string>
     <string name="sync_data">تحديث البيانات</string>
     <string name="syncing">جارٍ التحديث...</string>

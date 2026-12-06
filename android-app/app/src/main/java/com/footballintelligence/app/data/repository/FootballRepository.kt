@@ -12,6 +12,9 @@ import com.footballintelligence.app.data.remote.FootballDataApi
 import com.footballintelligence.app.engine.EngineMatch
 import com.footballintelligence.app.engine.PredictionOutput
 import com.google.gson.GsonBuilder
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import java.time.Instant
@@ -33,12 +36,30 @@ class FootballRepository(
         val nowIso = Instant.now().toString()
         val existingMap = dao.getAllMatchesSnapshot().associateBy { it.id }.toMutableMap()
         val standingRows = mutableListOf<StandingEntity>()
+        val canonicalTeamLookup = mutableMapOf<String, String>()
+
+        fun registerCanonicalTeam(league: String, teamId: String, vararg names: String?) {
+            if (teamId.contains(":fd-")) return
+            for (n in names) {
+                val norm = normalizeClub(n.orEmpty())
+                if (norm.isNotBlank()) {
+                    canonicalTeamLookup.putIfAbsent("$league:$norm", teamId)
+                }
+            }
+        }
+
+        existingMap.values.forEach { m ->
+            registerCanonicalTeam(m.leagueId, m.homeTeamId, m.homeTeamName)
+            registerCanonicalTeam(m.leagueId, m.awayTeamId, m.awayTeamName)
+        }
 
         for (league in trackedLeagues) {
             runCatching {
                 val sb = api.getScoreboard(league)
                 sb.events?.forEach { ev ->
                     parseEvent(ev, league, nowIso)?.let { incoming ->
+                        registerCanonicalTeam(league, incoming.homeTeamId, incoming.homeTeamName)
+                        registerCanonicalTeam(league, incoming.awayTeamId, incoming.awayTeamName)
                         val prev = existingMap[incoming.id]
                         if (prev == null || !(prev.status == "completed" && prev.validationStatus == "verified")) {
                             existingMap[incoming.id] = incoming
@@ -50,14 +71,17 @@ class FootballRepository(
                 val entries = st.children?.firstOrNull()?.standings?.entries.orEmpty()
                 entries.forEachIndexed { idx, entry ->
                     val rawId = entry.team?.id ?: return@forEachIndexed
+                    val fullTeamId = "$league:$rawId"
+                    val displayName = entry.team.displayName ?: entry.team.shortDisplayName ?: rawId
+                    registerCanonicalTeam(league, fullTeamId, entry.team.displayName, entry.team.shortDisplayName)
                     fun statVal(n: String): Int =
                         entry.stats?.firstOrNull { it.name == n }?.value?.toInt() ?: 0
                     standingRows.add(
                         StandingEntity(
-                            teamId = "$league:$rawId",
+                            teamId = fullTeamId,
                             leagueId = league,
                             rank = statVal("rank").takeIf { it > 0 } ?: (idx + 1),
-                            teamName = entry.team.displayName ?: entry.team.shortDisplayName ?: rawId,
+                            teamName = displayName,
                             played = statVal("gamesPlayed"),
                             wins = statVal("wins"),
                             draws = statVal("ties"),
@@ -68,16 +92,22 @@ class FootballRepository(
                     )
                 }
 
-                // Fetch season history for top 6 teams per league for Dixon-Coles calibration
-                entries.take(6).forEach { entry ->
-                    val rawId = entry.team?.id ?: return@forEach
-                    runCatching {
-                        val sched = api.getTeamSchedule(league, rawId)
-                        sched.events?.forEach { ev ->
-                            parseEvent(ev, league, nowIso)?.let { incoming ->
-                                val prev = existingMap[incoming.id]
-                                if (prev == null || !(prev.status == "completed" && prev.validationStatus == "verified")) {
-                                    existingMap[incoming.id] = incoming
+                // Fetch full season schedules for all league clubs in bounded batches of 6
+                val teamIds = entries.mapNotNull { it.team?.id }.distinct().take(24)
+                coroutineScope {
+                    teamIds.chunked(6).forEach { batch ->
+                        val responses = batch.map { rawId ->
+                            async { runCatching { api.getTeamSchedule(league, rawId) }.getOrNull() }
+                        }.awaitAll()
+                        responses.forEach { sched ->
+                            sched?.events?.forEach { ev ->
+                                parseEvent(ev, league, nowIso)?.let { incoming ->
+                                    registerCanonicalTeam(league, incoming.homeTeamId, incoming.homeTeamName)
+                                    registerCanonicalTeam(league, incoming.awayTeamId, incoming.awayTeamName)
+                                    val prev = existingMap[incoming.id]
+                                    if (prev == null || !(prev.status == "completed" && prev.validationStatus == "verified")) {
+                                        existingMap[incoming.id] = incoming
+                                    }
                                 }
                             }
                         }
@@ -95,7 +125,7 @@ class FootballRepository(
                 runCatching {
                     val fdRes = fdApi.getCompetitionMatches(code, trimmedKey)
                     fdRes.matches?.forEach { fdMatch ->
-                        mergeFootballDataMatch(existingMap, fdMatch, league, nowIso)
+                        mergeFootballDataMatch(existingMap, fdMatch, league, nowIso, canonicalTeamLookup)
                     }
                 }
                 delay(200)
@@ -110,16 +140,51 @@ class FootballRepository(
 
     private fun normalizeClub(name: String): String =
         name.lowercase()
-            .replace(Regex("\\b(fc|cf|sc|ac|as|afc|ssc|rc|sv|1\\.|club|united|city)\\b"), " ")
+            .replace(Regex("\\b(fc|cf|afc|ssc|rc|sv|ac|as|1\\.|club)\\b"), " ")
             .replace(Regex("[^a-z0-9\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+
+    private fun clubsReferToSameTeam(a: String, b: String): Boolean {
+        val na = normalizeClub(a)
+        val nb = normalizeClub(b)
+        if (na.isBlank() || nb.isBlank()) return false
+        if (na == nb) return true
+        // Handle common Football-Data vs ESPN short names like "Tottenham" vs "Tottenham Hotspur",
+        // "Wolverhampton" vs "Wolverhampton Wanderers", "Brighton" vs "Brighton & Hove Albion", "West Ham" vs "West Ham United"
+        val tokensA = na.split(" ")
+        val tokensB = nb.split(" ")
+        return (tokensA.size >= 1 && tokensB.size > tokensA.size && nb.startsWith("$na ")) ||
+            (tokensB.size >= 1 && tokensA.size > tokensB.size && na.startsWith("$nb "))
+    }
+
+    private fun resolveCanonicalTeamId(
+        leagueId: String,
+        rawFdTeamId: Long?,
+        shortName: String?,
+        fullName: String?,
+        lookup: Map<String, String>
+    ): String {
+        val rawNames = listOfNotNull(shortName, fullName).filter { it.isNotBlank() }
+        for (raw in rawNames) {
+            val norm = normalizeClub(raw)
+            lookup["$leagueId:$norm"]?.let { return it }
+        }
+        for (raw in rawNames) {
+            lookup.entries.firstOrNull { (k, _) ->
+                k.startsWith("$leagueId:") && clubsReferToSameTeam(k.removePrefix("$leagueId:"), raw)
+            }?.value?.let { return it }
+        }
+        val fallbackSuffix = rawFdTeamId?.toString() ?: normalizeClub(rawNames.firstOrNull().orEmpty()).ifBlank { "unknown" }
+        return "$leagueId:fd-$fallbackSuffix"
+    }
 
     private fun mergeFootballDataMatch(
         map: MutableMap<String, MatchEntity>,
         fd: FdMatchDto,
         leagueId: String,
-        nowIso: String
+        nowIso: String,
+        canonicalTeamLookup: Map<String, String>
     ) {
         val extId = fd.id?.toString() ?: return
         val hName = fd.homeTeam?.shortName ?: fd.homeTeam?.name ?: return
@@ -136,14 +201,11 @@ class FootballRepository(
         val htH = fd.score?.halfTime?.home
         val htA = fd.score?.halfTime?.away
 
-        val normFdH = normalizeClub(hName)
-        val normFdA = normalizeClub(aName)
-
         val matchedKey = map.entries.firstOrNull { (_, existing) ->
             existing.leagueId == leagueId &&
                 abs(existing.kickoffEpochMs - kickoffMs) < 36 * 3_600_000L &&
-                (normalizeClub(existing.homeTeamName).contains(normFdH) || normFdH.contains(normalizeClub(existing.homeTeamName))) &&
-                (normalizeClub(existing.awayTeamName).contains(normFdA) || normFdA.contains(normalizeClub(existing.awayTeamName)))
+                clubsReferToSameTeam(existing.homeTeamName, hName) &&
+                clubsReferToSameTeam(existing.awayTeamName, aName)
         }?.key
 
         if (matchedKey != null) {
@@ -162,6 +224,21 @@ class FootballRepository(
             return
         }
 
+        val resolvedHomeId = resolveCanonicalTeamId(
+            leagueId,
+            fd.homeTeam.id,
+            fd.homeTeam.shortName,
+            fd.homeTeam.name,
+            canonicalTeamLookup
+        )
+        val resolvedAwayId = resolveCanonicalTeamId(
+            leagueId,
+            fd.awayTeam.id,
+            fd.awayTeam.shortName,
+            fd.awayTeam.name,
+            canonicalTeamLookup
+        )
+
         val id = "$leagueId:fd-$extId"
         map[id] = MatchEntity(
             id = id,
@@ -169,9 +246,9 @@ class FootballRepository(
             leagueId = leagueId,
             kickoffEpochMs = kickoffMs,
             status = fdStatus,
-            homeTeamId = "$leagueId:fd-${fd.homeTeam?.id ?: normFdH}",
+            homeTeamId = resolvedHomeId,
             homeTeamName = hName,
-            awayTeamId = "$leagueId:fd-${fd.awayTeam?.id ?: normFdA}",
+            awayTeamId = resolvedAwayId,
             awayTeamName = aName,
             homeScore = if (fdStatus == "scheduled") null else ftH,
             awayScore = if (fdStatus == "scheduled") null else ftA,

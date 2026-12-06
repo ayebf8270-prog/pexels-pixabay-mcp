@@ -85,6 +85,18 @@ object StatisticalEngine {
 
     private fun clamp(v: Double, lo: Double, hi: Double): Double = max(lo, min(hi, v))
 
+    private fun normalizeTeamName(name: String): String =
+        name.lowercase()
+            .replace(Regex("\\b(fc|cf|afc|ssc|rc|sv|ac|as|1\\.|club)\\b"), " ")
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    private fun canonicalTeamKey(leagueId: String, teamId: String, teamName: String): String {
+        val norm = normalizeTeamName(teamName)
+        return if (norm.isNotBlank()) "$leagueId:$norm" else teamId
+    }
+
     private fun roundTo(v: Double, decimals: Int): Double {
         val f = 10.0.pow(decimals)
         return (v * f).roundToInt() / f
@@ -117,8 +129,10 @@ object StatisticalEngine {
             .sortedBy { it.kickoffEpochMs }
 
         for (m in sorted) {
-            val rH = elo[m.homeTeamId] ?: 1500.0
-            val rA = elo[m.awayTeamId] ?: 1500.0
+            val hKey = canonicalTeamKey(m.leagueId, m.homeTeamId, m.homeTeamName)
+            val aKey = canonicalTeamKey(m.leagueId, m.awayTeamId, m.awayTeamName)
+            val rH = elo[hKey] ?: elo[m.homeTeamId] ?: 1500.0
+            val rA = elo[aKey] ?: elo[m.awayTeamId] ?: 1500.0
             val hs = m.homeScore ?: 0
             val asVal = m.awayScore ?: 0
             val expH = 1.0 / (1.0 + 10.0.pow((rA - (rH + params.homeAdvantageElo)) / 400.0))
@@ -130,8 +144,12 @@ object StatisticalEngine {
             val diff = abs(hs - asVal)
             val mov = if (diff <= 1) 1.0 else ln((diff + 1).toDouble())
             val k = 24.0 * mov
-            elo[m.homeTeamId] = rH + k * (actualH - expH)
-            elo[m.awayTeamId] = rA + k * ((1.0 - actualH) - (1.0 - expH))
+            val nextH = rH + k * (actualH - expH)
+            val nextA = rA + k * ((1.0 - actualH) - (1.0 - expH))
+            elo[hKey] = nextH
+            elo[m.homeTeamId] = nextH
+            elo[aKey] = nextA
+            elo[m.awayTeamId] = nextA
         }
         return elo
     }
@@ -157,8 +175,22 @@ object StatisticalEngine {
             clamp(total.toDouble() / (leaguePool.size * 2.0), 0.95, 2.0)
         } else 1.32
 
-        fun teamRates(teamId: String): Triple<Double, Double, Int> {
-            val teamMatches = prior.filter { it.homeTeamId == teamId || it.awayTeamId == teamId }
+        fun sameTeam(mLeagueId: String, mTeamId: String, mTeamName: String, targetId: String, targetCanonKey: String, targetNorm: String): Boolean {
+            if (mTeamId == targetId) return true
+            if (mLeagueId != match.leagueId) return false
+            if (canonicalTeamKey(mLeagueId, mTeamId, mTeamName) == targetCanonKey) return true
+            val mNorm = normalizeTeamName(mTeamName)
+            if (mNorm.isBlank() || targetNorm.isBlank()) return false
+            return (mNorm.startsWith("$targetNorm ") || targetNorm.startsWith("$mNorm "))
+        }
+
+        fun teamRates(teamId: String, teamName: String): Triple<Double, Double, Int> {
+            val targetNorm = normalizeTeamName(teamName)
+            val targetCanon = canonicalTeamKey(match.leagueId, teamId, teamName)
+            val teamMatches = prior.filter { m ->
+                sameTeam(m.leagueId, m.homeTeamId, m.homeTeamName, teamId, targetCanon, targetNorm) ||
+                    sameTeam(m.leagueId, m.awayTeamId, m.awayTeamName, teamId, targetCanon, targetNorm)
+            }
             var wSum = 0.0
             var gfSum = 0.0
             var gaSum = 0.0
@@ -166,7 +198,7 @@ object StatisticalEngine {
             for (m in teamMatches) {
                 val ageDays = max(0.0, (match.kickoffEpochMs - m.kickoffEpochMs) / 86_400_000.0)
                 val w = exp((-ln(2.0) * ageDays) / halfLife)
-                val isHome = m.homeTeamId == teamId
+                val isHome = sameTeam(m.leagueId, m.homeTeamId, m.homeTeamName, teamId, targetCanon, targetNorm)
                 gfSum += w * (if (isHome) m.homeScore ?: 0 else m.awayScore ?: 0)
                 gaSum += w * (if (isHome) m.awayScore ?: 0 else m.homeScore ?: 0)
                 wSum += w
@@ -177,8 +209,8 @@ object StatisticalEngine {
             return Triple(atk, def, teamMatches.size)
         }
 
-        val (hAtk, hDef, hCount) = teamRates(match.homeTeamId)
-        val (aAtk, aDef, aCount) = teamRates(match.awayTeamId)
+        val (hAtk, hDef, hCount) = teamRates(match.homeTeamId, match.homeTeamName)
+        val (aAtk, aDef, aCount) = teamRates(match.awayTeamId, match.awayTeamName)
 
         val lambdaH = clamp(baseGoalRate * params.homeGoalBoost * hAtk * aDef, 0.25, 4.2)
         val lambdaA = clamp((baseGoalRate / sqrt(params.homeGoalBoost)) * aAtk * hDef, 0.20, 4.0)
@@ -215,8 +247,10 @@ object StatisticalEngine {
             }
         }
 
-        val hElo = eloMap[match.homeTeamId] ?: 1500.0
-        val aElo = eloMap[match.awayTeamId] ?: 1500.0
+        val hCanon = canonicalTeamKey(match.leagueId, match.homeTeamId, match.homeTeamName)
+        val aCanon = canonicalTeamKey(match.leagueId, match.awayTeamId, match.awayTeamName)
+        val hElo = eloMap[hCanon] ?: eloMap[match.homeTeamId] ?: 1500.0
+        val aElo = eloMap[aCanon] ?: eloMap[match.awayTeamId] ?: 1500.0
         val eloDiff = hElo + params.homeAdvantageElo - aElo
         val eloDraw = clamp(0.28 * exp(-(eloDiff * eloDiff) / (2.0 * 260.0 * 260.0)), 0.14, 0.31)
         val eloExp = 1.0 / (1.0 + 10.0.pow(-eloDiff / 400.0))
