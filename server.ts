@@ -7,6 +7,12 @@ import {
   runCandidateChallengerSearch,
 } from './src/engine/backtest.ts';
 import {
+  isConfirmedLiveFixture,
+  isUpcomingConfirmedFixture,
+  needsCacheRefresh,
+  normalizeAndDeduplicateMatches,
+} from './src/engine/fixtureValidation.ts';
+import {
   buildTeamProfile,
   computeChronologicalEloMap,
   computeLiveInPlayEstimate,
@@ -15,7 +21,9 @@ import {
 } from './src/engine/statistics.ts';
 import type {
   ChallengerEvaluationResult,
+  FootballMatch,
   ModelParameters,
+  TrackedPredictionRecord,
 } from './src/engine/types.ts';
 import {
   collectRealFootballData,
@@ -29,6 +37,13 @@ import {
   semanticSearchFootball,
   type SemanticCorpusItem,
 } from './src/server/geminiService.ts';
+import {
+  buildTrackerSummaryReport,
+  loadTrackerRecords,
+  reconcileTrackerWithMatches,
+  recordPreKickoffPredictions,
+  saveTrackerRecords,
+} from './src/server/predictionTracker.ts';
 
 dotenv.config();
 
@@ -38,13 +53,41 @@ app.use(express.json({ limit: '1mb' }));
 let activeChampionParams: ModelParameters = { ...DEFAULT_CHAMPION_PARAMS };
 let lastChallengerEvaluation: ChallengerEvaluationResult | null = null;
 let cachedDataset: CollectedDataset | null = loadCachedDataset();
+let trackerRecords: TrackedPredictionRecord[] = loadTrackerRecords();
 let isRefreshing = false;
 
-async function ensureDataset(): Promise<CollectedDataset> {
+function reconcileAndPersistTracker(dataset: CollectedDataset, nowMs: number) {
+  const reconciled = reconcileTrackerWithMatches(trackerRecords, dataset.matches, nowMs);
+  if (reconciled.settledCount > 0 || reconciled.voidedCount > 0) {
+    trackerRecords = reconciled.records;
+    saveTrackerRecords(trackerRecords);
+  }
+}
+
+async function ensureDataset(allowBackgroundRefresh = true): Promise<CollectedDataset> {
+  const nowMs = Date.now();
   if (cachedDataset && cachedDataset.matches.length > 0) {
+    const freshness = needsCacheRefresh(cachedDataset.lastCollectedAt, cachedDataset.matches, nowMs);
+    if (freshness.stale && allowBackgroundRefresh && !isRefreshing) {
+      isRefreshing = true;
+      void collectRealFootballData(cachedDataset)
+        .then((fresh) => {
+          cachedDataset = fresh;
+          reconcileAndPersistTracker(fresh, Date.now());
+          overviewMemo = null;
+        })
+        .catch(() => {
+          // Preserve validated existing cache on transient network failure
+        })
+        .finally(() => {
+          isRefreshing = false;
+        });
+    }
     return cachedDataset;
   }
+
   cachedDataset = await collectRealFootballData(cachedDataset);
+  reconcileAndPersistTracker(cachedDataset, Date.now());
   return cachedDataset;
 }
 
@@ -53,6 +96,7 @@ app.get('/api/health', (_req, res) => {
     status: 'ok',
     matchesCached: cachedDataset?.matches.length ?? 0,
     championModel: activeChampionParams.version,
+    trackedPredictions: trackerRecords.length,
     footballDataConfigured: Boolean(process.env.FOOTBALL_DATA_API_KEY?.trim()),
   });
 });
@@ -61,23 +105,51 @@ let overviewMemo: { key: string; payload: any } | null = null;
 
 app.get('/api/football/overview', async (_req, res) => {
   try {
-    const dataset = await ensureDataset();
-    const memoKey = `${dataset.lastCollectedAt}::${activeChampionParams.version}::${lastChallengerEvaluation?.evaluatedAt ?? 'none'}`;
+    const dataset = await ensureDataset(true);
+    const nowMs = Date.now();
+    // Re-normalize against current wall clock so any fixture whose kickoff just elapsed is excluded immediately
+    const normalized = normalizeAndDeduplicateMatches(dataset.matches, nowMs);
+    const matches = normalized.matches;
+
+    reconcileAndPersistTracker({ ...dataset, matches }, nowMs);
+
+    const minuteBucket = Math.floor(nowMs / 60_000);
+    const memoKey = `${dataset.lastCollectedAt}::${minuteBucket}::${activeChampionParams.version}::${lastChallengerEvaluation?.evaluatedAt ?? 'none'}::${trackerRecords.length}`;
     if (overviewMemo && overviewMemo.key === memoKey) {
       return res.json(overviewMemo.payload);
     }
 
-    const completed = dataset.matches.filter((m) => m.status === 'completed');
+    const completed = matches.filter((m) => m.status === 'completed');
     const eloMap = computeChronologicalEloMap(completed, activeChampionParams);
-
-    const upcomingAndLive = dataset.matches.filter(
-      (m) => m.status === 'scheduled' || m.status === 'live',
-    );
-    const predictions = upcomingAndLive
-      .slice(0, 80)
-      .map((m) => predictMatch(m, completed, activeChampionParams, eloMap));
-
     const suite = evaluateModelSuite(completed, activeChampionParams);
+    const mlOverride = activeChampionParams.version.startsWith('v2.0')
+      ? suite.trainedMlModel
+      : null;
+
+    // Strictly confirmed upcoming pre-kickoff fixtures ONLY (no FINISHED, LIVE, POSTPONED, CANCELLED, ABANDONED, UNKNOWN, or stale)
+    const upcomingConfirmed = matches
+      .filter((m) => isUpcomingConfirmedFixture(m, nowMs))
+      .slice(0, 80);
+
+    const predictions = upcomingConfirmed.map((m) =>
+      predictMatch(m, completed, activeChampionParams, eloMap, mlOverride),
+    );
+
+    // Strictly confirmed in-play live fixtures separated cleanly
+    const liveMatches = matches.filter((m) => isConfirmedLiveFixture(m, nowMs));
+    const livePredictions = liveMatches.map((m) =>
+      predictMatch(m, completed, activeChampionParams, eloMap, mlOverride),
+    );
+
+    // Persist immutable pre-kickoff prediction snapshots automatically
+    const matchesById = new Map<string, FootballMatch>();
+    for (const m of matches) matchesById.set(m.id, m);
+    const snap = recordPreKickoffPredictions(trackerRecords, predictions, matchesById, nowMs);
+    if (snap.addedCount > 0) {
+      trackerRecords = snap.records;
+      saveTrackerRecords(trackerRecords);
+    }
+    const trackerReport = buildTrackerSummaryReport(trackerRecords);
 
     const teamProfiles = dataset.standings.slice(0, 120).map((row) =>
       buildTeamProfile(
@@ -85,7 +157,7 @@ app.get('/api/football/overview', async (_req, res) => {
         row.teamName,
         row.leagueId,
         completed,
-        new Date().toISOString(),
+        new Date(nowMs).toISOString(),
         activeChampionParams,
         eloMap,
       ),
@@ -94,11 +166,20 @@ app.get('/api/football/overview', async (_req, res) => {
     const payload = {
       leagues: SUPPORTED_LEAGUES,
       standings: dataset.standings,
-      matches: dataset.matches,
+      matches,
       predictions,
+      liveMatches,
+      livePredictions,
       teamProfiles,
       modelReports: suite.reports,
+      splitMetadata: suite.splitMetadata,
       evaluationHistory: suite.championHistory.slice(0, 120),
+      trackerReport,
+      integrityStats: {
+        duplicatesRemoved: normalized.duplicatesRemoved,
+        invalidDropped: normalized.invalidDropped,
+        staleCount: normalized.staleCount,
+      },
       activeChampionParams,
       lastChallengerEvaluation,
       lastCollectedAt: dataset.lastCollectedAt,
@@ -113,6 +194,49 @@ app.get('/api/football/overview', async (_req, res) => {
   }
 });
 
+app.get('/api/tracker/predictions', async (_req, res) => {
+  try {
+    const dataset = await ensureDataset(false);
+    const nowMs = Date.now();
+    reconcileAndPersistTracker(dataset, nowMs);
+    res.json(buildTrackerSummaryReport(trackerRecords));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to read tracker report';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/tracker/snapshot', async (_req, res) => {
+  try {
+    const dataset = await ensureDataset(false);
+    const nowMs = Date.now();
+    const completed = dataset.matches.filter((m) => m.status === 'completed');
+    const eloMap = computeChronologicalEloMap(completed, activeChampionParams);
+    const matchesById = new Map<string, FootballMatch>();
+    for (const m of dataset.matches) matchesById.set(m.id, m);
+
+    const upcoming = dataset.matches.filter((m) => isUpcomingConfirmedFixture(m, nowMs));
+    const preds = upcoming.map((m) => predictMatch(m, completed, activeChampionParams, eloMap));
+
+    const snap = recordPreKickoffPredictions(trackerRecords, preds, matchesById, nowMs);
+    trackerRecords = snap.records;
+    const rec = reconcileTrackerWithMatches(trackerRecords, dataset.matches, nowMs);
+    trackerRecords = rec.records;
+    saveTrackerRecords(trackerRecords);
+
+    res.json({
+      ok: true,
+      addedCount: snap.addedCount,
+      settledCount: rec.settledCount,
+      voidedCount: rec.voidedCount,
+      report: buildTrackerSummaryReport(trackerRecords),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Tracker snapshot failed';
+    res.status(500).json({ error: message });
+  }
+});
+
 app.post('/api/football/refresh', async (_req, res) => {
   if (isRefreshing) {
     return res.status(429).json({ error: 'Data collection refresh already in progress.' });
@@ -120,11 +244,13 @@ app.post('/api/football/refresh', async (_req, res) => {
   isRefreshing = true;
   try {
     cachedDataset = await collectRealFootballData(cachedDataset);
+    reconcileAndPersistTracker(cachedDataset, Date.now());
     overviewMemo = null;
     res.json({
       ok: true,
       matchesCount: cachedDataset.matches.length,
       standingsCount: cachedDataset.standings.length,
+      integrityStats: cachedDataset.integrityStats,
       lastCollectedAt: cachedDataset.lastCollectedAt,
       sourceErrors: cachedDataset.sourceErrors,
     });
@@ -144,7 +270,7 @@ app.get('/api/football/match/:leagueId/:externalId/summary', async (req, res) =>
       return res.status(400).json({ error: 'Invalid leagueId or externalId' });
     }
 
-    const dataset = await ensureDataset();
+    const dataset = await ensureDataset(false);
     const matchId = `${leagueId}:${externalId}`;
     const match = dataset.matches.find((m) => m.id === matchId);
     const summary = await fetchMatchTelemetrySummary(leagueId, externalId);
@@ -170,7 +296,7 @@ app.get('/api/football/match/:leagueId/:externalId/summary', async (req, res) =>
 
 app.post('/api/models/evaluate-challenger', async (_req, res) => {
   try {
-    const dataset = await ensureDataset();
+    const dataset = await ensureDataset(false);
     const completed = dataset.matches.filter((m) => m.status === 'completed');
     const result = runCandidateChallengerSearch(completed, activeChampionParams);
     activeChampionParams = result.bestParams;
@@ -182,6 +308,7 @@ app.post('/api/models/evaluate-challenger', async (_req, res) => {
       evaluation: result.evaluation,
       activeChampionParams,
       modelReports: suite.reports,
+      splitMetadata: suite.splitMetadata,
       evaluationHistory: suite.championHistory.slice(0, 120),
     });
   } catch (err) {
@@ -196,7 +323,8 @@ app.post('/api/ai/semantic-match', async (req, res) => {
     if (!query || query.length > 300) {
       return res.status(400).json({ error: 'Query must be a non-empty string under 300 chars.' });
     }
-    const dataset = await ensureDataset();
+    const dataset = await ensureDataset(false);
+    const nowMs = Date.now();
     const completed = dataset.matches.filter((m) => m.status === 'completed');
     const eloMap = computeChronologicalEloMap(completed, activeChampionParams);
 
@@ -207,7 +335,7 @@ app.post('/api/ai/semantic-match', async (req, res) => {
         row.teamName,
         row.leagueId,
         completed,
-        new Date().toISOString(),
+        new Date(nowMs).toISOString(),
         activeChampionParams,
         eloMap,
       );
@@ -222,7 +350,7 @@ app.post('/api/ai/semantic-match', async (req, res) => {
     }
 
     const upcoming = dataset.matches
-      .filter((m) => m.status === 'scheduled' || m.status === 'live')
+      .filter((m) => isUpcomingConfirmedFixture(m, nowMs) || isConfirmedLiveFixture(m, nowMs))
       .slice(0, 30);
     for (const m of upcoming) {
       corpus.push({
@@ -258,7 +386,7 @@ app.post('/api/ai/research', async (req, res) => {
 
     if (!leagueId || !externalId) {
       try {
-        const dataset = await ensureDataset();
+        const dataset = await ensureDataset(false);
         const hLow = homeTeam.toLowerCase();
         const aLow = awayTeam.toLowerCase();
         const matched = dataset.matches.find(
@@ -294,7 +422,7 @@ app.post('/api/ai/research', async (req, res) => {
 app.get('/api/export/:format', async (req, res) => {
   try {
     const format = req.params.format;
-    const dataset = await ensureDataset();
+    const dataset = await ensureDataset(false);
     const completed = dataset.matches.filter((m) => m.status === 'completed');
     const suite = evaluateModelSuite(completed, activeChampionParams);
 
@@ -306,7 +434,9 @@ app.get('/api/export/:format', async (req, res) => {
           {
             exportedAt: new Date().toISOString(),
             championModel: activeChampionParams,
+            splitMetadata: suite.splitMetadata,
             modelReports: suite.reports,
+            trackerReport: buildTrackerSummaryReport(trackerRecords),
             matches: dataset.matches,
             evaluationHistory: suite.championHistory,
           },

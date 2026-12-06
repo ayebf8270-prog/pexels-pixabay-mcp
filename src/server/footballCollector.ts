@@ -1,11 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  mapEspnCanonicalStatus,
+  normalizeAndDeduplicateMatches,
+  parseValidUtcIso,
+  toLegacyMatchStatus,
+} from '../engine/fixtureValidation.ts';
 import type {
+  CanonicalFixtureStatus,
   FootballMatch,
   LeagueInfo,
   LiveTelemetry,
   MatchEventItem,
-  MatchStatus,
   TeamStandingRow,
 } from '../engine/types.ts';
 import {
@@ -76,6 +82,11 @@ export interface CollectedDataset {
   matches: FootballMatch[];
   lastCollectedAt: string;
   sourceErrors: string[];
+  integrityStats?: {
+    duplicatesRemoved: number;
+    invalidDropped: number;
+    staleCount: number;
+  };
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -107,22 +118,11 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 8000): Promise<any>
   }
 }
 
-function mapEspnStatus(statusName?: string, state?: string): MatchStatus {
-  const s = (statusName ?? '').toUpperCase();
-  const st = (state ?? '').toLowerCase();
-  if (st === 'in' || s.includes('IN_PROGRESS') || s.includes('HALFTIME') || s.includes('FIRST_HALF') || s.includes('SECOND_HALF')) {
-    return 'live';
-  }
-  if (st === 'post' || s.includes('FULL_TIME') || s.includes('FINAL') || s.includes('RESULT')) {
-    return 'completed';
-  }
-  if (s.includes('POSTPONED') || s.includes('CANCELED') || s.includes('CANCELLED')) {
-    return 'postponed';
-  }
-  return 'scheduled';
-}
-
-function parseEspnEvent(ev: any, leagueId: string, nowIso: string): FootballMatch | null {
+export function parseEspnEvent(
+  ev: any,
+  leagueId: string,
+  nowIso: string,
+): FootballMatch | null {
   const comp = ev?.competitions?.[0];
   const competitors = comp?.competitors;
   if (!Array.isArray(competitors) || competitors.length < 2) return null;
@@ -131,28 +131,41 @@ function parseEspnEvent(ev: any, leagueId: string, nowIso: string): FootballMatc
   const away = competitors.find((c: any) => c.homeAway === 'away') ?? competitors[1];
   if (!home?.team || !away?.team) return null;
 
-  const statusObj = comp?.status ?? ev?.status;
-  const status = mapEspnStatus(statusObj?.type?.name, statusObj?.type?.state);
+  const extId = String(ev.id ?? '').trim();
+  if (!extId) return null;
 
+  const ts = parseValidUtcIso(ev.date);
+  const statusObj = comp?.status ?? ev?.status;
+  const rawProviderStatus = statusObj?.type?.name
+    ? String(statusObj.type.name)
+    : statusObj?.type?.state
+      ? String(statusObj.type.state)
+      : undefined;
+  const canonicalStatus: CanonicalFixtureStatus = mapEspnCanonicalStatus(
+    statusObj?.type?.name,
+    statusObj?.type?.state,
+    ts.valid,
+  );
+  const status = toLegacyMatchStatus(canonicalStatus);
+
+  const canCarryScore = canonicalStatus === 'FINISHED' || canonicalStatus === 'LIVE';
   const parseScore = (c: any): number | null => {
-    if (status === 'scheduled' || status === 'postponed') return null;
+    if (!canCarryScore) return null;
     const raw = typeof c.score === 'object' ? c.score?.value ?? c.score?.displayValue : c.score;
+    if (raw === null || raw === undefined || raw === '') return null;
     const num = Number(raw);
-    return Number.isFinite(num) ? num : null;
+    return Number.isFinite(num) && num >= 0 ? num : null;
   };
 
   const homeScore = parseScore(home);
   const awayScore = parseScore(away);
 
-  const extId = String(ev.id ?? '');
-  if (!extId) return null;
-
-  const kickoffIso = ev.date ? new Date(ev.date).toISOString() : nowIso;
+  const kickoffIso = ts.valid ? ts.utcIso : 'INVALID_DATE';
   const homeTeamId = `${leagueId}:${String(home.team.id)}`;
   const awayTeamId = `${leagueId}:${String(away.team.id)}`;
 
   let liveTelemetry: LiveTelemetry | undefined;
-  if (status === 'live') {
+  if (canonicalStatus === 'LIVE') {
     const clockStr = String(statusObj?.displayClock ?? '0');
     const minute = Math.max(1, Math.min(120, parseInt(clockStr, 10) || 45));
     liveTelemetry = {
@@ -172,7 +185,9 @@ function parseEspnEvent(ev: any, leagueId: string, nowIso: string): FootballMatc
   if (espnOdds?.homeTeamOdds?.moneyLine || espnOdds?.details) {
     const mlToDec = (ml: number | undefined): number | null => {
       if (typeof ml !== 'number' || ml === 0) return null;
-      return ml > 0 ? Math.round((ml / 100 + 1) * 100) / 100 : Math.round((100 / Math.abs(ml) + 1) * 100) / 100;
+      return ml > 0
+        ? Math.round((ml / 100 + 1) * 100) / 100
+        : Math.round((100 / Math.abs(ml) + 1) * 100) / 100;
     };
     const hDec = mlToDec(espnOdds?.homeTeamOdds?.moneyLine);
     const dDec = mlToDec(espnOdds?.drawOdds?.moneyLine);
@@ -189,7 +204,8 @@ function parseEspnEvent(ev: any, leagueId: string, nowIso: string): FootballMatc
   }
 
   const validationStatus =
-    status === 'completed' && (homeScore === null || awayScore === null)
+    canonicalStatus === 'UNKNOWN' ||
+    (canonicalStatus === 'FINISHED' && (homeScore === null || awayScore === null))
       ? 'partial'
       : 'verified';
 
@@ -197,9 +213,13 @@ function parseEspnEvent(ev: any, leagueId: string, nowIso: string): FootballMatc
     id: `${leagueId}:${extId}`,
     externalId: extId,
     leagueId,
-    season: String(ev.season?.year ?? new Date(kickoffIso).getUTCFullYear()),
+    season: String(
+      ev.season?.year ?? (ts.valid ? new Date(ts.epochMs).getUTCFullYear() : new Date().getUTCFullYear()),
+    ),
     kickoffIso,
     status,
+    authoritativeStatus: canonicalStatus,
+    rawProviderStatus,
     homeTeamId,
     homeTeamName: String(home.team.displayName ?? home.team.shortDisplayName ?? home.team.name),
     homeLogoUrl: home.team.logo ?? home.team.logos?.[0]?.href,
@@ -230,12 +250,13 @@ function mergeMatchPreservingVerified(
     map.set(incoming.id, incoming);
     return;
   }
-  // Never silently overwrite verified historical scores unless upgrading from scheduled/live
+  // Never overwrite verified completed historical match with non-completed or stale payload
   if (
     existing.status === 'completed' &&
     existing.provenance.validationStatus === 'verified' &&
-    existing.homeScore !== null &&
-    existing.awayScore !== null
+    typeof existing.homeScore === 'number' &&
+    typeof existing.awayScore === 'number' &&
+    incoming.status !== 'completed'
   ) {
     return;
   }
@@ -256,8 +277,18 @@ function formatDateCompact(d: Date): string {
   return `${y}${m}${day}`;
 }
 
-export async function collectRealFootballData(existingCache?: CollectedDataset | null): Promise<CollectedDataset> {
-  const nowIso = new Date().toISOString();
+async function runBatched<T>(items: T[], batchSize: number, fn: (item: T) => Promise<void>) {
+  for (let i = 0; i < items.length; i += batchSize) {
+    const chunk = items.slice(i, i + batchSize);
+    await Promise.all(chunk.map(fn));
+  }
+}
+
+export async function collectRealFootballData(
+  existingCache?: CollectedDataset | null,
+): Promise<CollectedDataset> {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   const matchMap = new Map<string, FootballMatch>();
   const standingsList: TeamStandingRow[] = [];
   const sourceErrors: string[] = [];
@@ -268,13 +299,12 @@ export async function collectRealFootballData(existingCache?: CollectedDataset |
     }
   }
 
-  // Query each supported league in parallel
   await Promise.all(
     SUPPORTED_LEAGUES.map(async (league) => {
       try {
-        // 1. Current scoreboard + upcoming 3 days
-        const datesToQuery = [0, 1, 2, -1].map((offset) => {
-          const d = new Date(Date.now() + offset * 86400000);
+        // Query past 2 days + today + next 3 days so finished/live fixtures settle promptly
+        const datesToQuery = [-2, -1, 0, 1, 2, 3].map((offset) => {
+          const d = new Date(nowMs + offset * 86400000);
           return formatDateCompact(d);
         });
 
@@ -301,7 +331,6 @@ export async function collectRealFootballData(existingCache?: CollectedDataset |
           }
         }
 
-        // 2. Parse standings and fetch season schedule for up to 10 teams per league to build rich historical depth
         const entries = standingsJson?.children?.[0]?.standings?.entries ?? [];
         const teamIdsForSchedule: string[] = [];
         for (let idx = 0; idx < entries.length; idx++) {
@@ -341,36 +370,34 @@ export async function collectRealFootballData(existingCache?: CollectedDataset |
           });
         }
 
-        // Fetch full season schedules (completed + upcoming fixtures) for top 10 teams (or all teams in smaller batches)
-        const targetTeams = teamIdsForSchedule.slice(0, 12);
-        await Promise.all(
-          targetTeams.map(async (rawTeamId) => {
-            try {
-              const sched = await fetchJsonWithTimeout(
-                `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.espnSlug}/teams/${rawTeamId}/schedule`,
-                7000,
-              );
-              if (Array.isArray(sched?.events)) {
-                for (const ev of sched.events) {
-                  const parsed = parseEspnEvent(ev, league.id, nowIso);
-                  if (parsed) mergeMatchPreservingVerified(matchMap, parsed);
-                }
+        // Fetch full season schedules for up to 24 teams in bounded batches of 6
+        const targetTeams = teamIdsForSchedule.slice(0, 24);
+        await runBatched(targetTeams, 6, async (rawTeamId) => {
+          try {
+            const sched = await fetchJsonWithTimeout(
+              `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.espnSlug}/teams/${rawTeamId}/schedule`,
+              7000,
+            );
+            if (Array.isArray(sched?.events)) {
+              for (const ev of sched.events) {
+                const parsed = parseEspnEvent(ev, league.id, nowIso);
+                if (parsed) mergeMatchPreservingVerified(matchMap, parsed);
               }
-              const upcomingSched = await fetchJsonWithTimeout(
-                `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.espnSlug}/teams/${rawTeamId}/schedule?fixture=true`,
-                7000,
-              ).catch(() => null);
-              if (Array.isArray(upcomingSched?.events)) {
-                for (const ev of upcomingSched.events) {
-                  const parsed = parseEspnEvent(ev, league.id, nowIso);
-                  if (parsed) mergeMatchPreservingVerified(matchMap, parsed);
-                }
-              }
-            } catch {
-              // Skip individual team schedule timeout silently
             }
-          }),
-        );
+            const upcomingSched = await fetchJsonWithTimeout(
+              `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.espnSlug}/teams/${rawTeamId}/schedule?fixture=true`,
+              7000,
+            ).catch(() => null);
+            if (Array.isArray(upcomingSched?.events)) {
+              for (const ev of upcomingSched.events) {
+                const parsed = parseEspnEvent(ev, league.id, nowIso);
+                if (parsed) mergeMatchPreservingVerified(matchMap, parsed);
+              }
+            }
+          } catch {
+            // Skip individual team schedule timeout safely
+          }
+        });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         sourceErrors.push(`${league.id}: ${msg}`);
@@ -387,7 +414,6 @@ export async function collectRealFootballData(existingCache?: CollectedDataset |
         if (fdMatches.length > 0) {
           mergeFootballDataIntoMatchMap(matchMap, fdMatches, nowIso);
         }
-        // Small stagger to stay safely inside football-data.org free-tier 10 req/min limit
         await new Promise((r) => setTimeout(r, 200));
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -396,10 +422,8 @@ export async function collectRealFootballData(existingCache?: CollectedDataset |
     }
   }
 
-  // Deduplicate & sort matches chronologically
-  const matches = Array.from(matchMap.values()).sort(
-    (a, b) => new Date(a.kickoffIso).getTime() - new Date(b.kickoffIso).getTime(),
-  );
+  // Canonicalize team IDs, validate timestamps & status, and deduplicate across providers
+  const normalized = normalizeAndDeduplicateMatches(Array.from(matchMap.values()), nowMs);
 
   const finalStandings =
     standingsList.length > 0 ? standingsList : existingCache?.standings ?? [];
@@ -407,9 +431,14 @@ export async function collectRealFootballData(existingCache?: CollectedDataset |
   const dataset: CollectedDataset = {
     leagues: SUPPORTED_LEAGUES,
     standings: finalStandings,
-    matches,
+    matches: normalized.matches,
     lastCollectedAt: nowIso,
     sourceErrors,
+    integrityStats: {
+      duplicatesRemoved: normalized.duplicatesRemoved,
+      invalidDropped: normalized.invalidDropped,
+      staleCount: normalized.staleCount,
+    },
   };
 
   try {
@@ -422,13 +451,22 @@ export async function collectRealFootballData(existingCache?: CollectedDataset |
   return dataset;
 }
 
-export function loadCachedDataset(): CollectedDataset | null {
+export function loadCachedDataset(nowMs: number = Date.now()): CollectedDataset | null {
   try {
     if (fs.existsSync(CACHE_FILE)) {
       const raw = fs.readFileSync(CACHE_FILE, 'utf8');
       const parsed = JSON.parse(raw) as CollectedDataset;
       if (Array.isArray(parsed.matches) && parsed.matches.length > 0) {
-        return parsed;
+        const normalized = normalizeAndDeduplicateMatches(parsed.matches, nowMs);
+        return {
+          ...parsed,
+          matches: normalized.matches,
+          integrityStats: {
+            duplicatesRemoved: normalized.duplicatesRemoved,
+            invalidDropped: normalized.invalidDropped,
+            staleCount: normalized.staleCount,
+          },
+        };
       }
     }
   } catch (err) {
@@ -452,7 +490,6 @@ export async function fetchMatchTelemetrySummary(
   const headerComp = d?.header?.competitions?.[0];
   const competitors = headerComp?.competitors ?? [];
   const homeComp = competitors.find((c: any) => c.homeAway === 'home') ?? competitors[0];
-  const awayComp = competitors.find((c: any) => c.homeAway === 'away') ?? competitors[1];
   const homeTeamId = String(homeComp?.team?.id ?? '');
 
   const boxTeams = d?.boxscore?.teams ?? [];

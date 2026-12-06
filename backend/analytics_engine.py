@@ -1,10 +1,16 @@
 from __future__ import annotations
-import math
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List
 import numpy as np
 from scipy.stats import poisson
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import brier_score_loss, log_loss
+from sklearn.metrics import (
+    brier_score_loss,
+    classification_report,
+    confusion_matrix,
+    f1_score,
+    log_loss,
+)
+from sklearn.preprocessing import StandardScaler
 
 
 def dixon_coles_tau(i: int, j: int, lam: float, mu: float, rho: float) -> float:
@@ -55,38 +61,83 @@ def predict_dixon_coles_matrix(
 def evaluate_chronological_logistic_baseline(
     features: np.ndarray,
     outcomes: np.ndarray,
-    min_warmup: int = 20,
-) -> Dict[str, float]:
+    train_ratio: float = 0.5,
+    val_ratio: float = 0.2,
+) -> Dict[str, Any]:
     """
-    Strictly chronological walk-forward validation using Scikit-learn LogisticRegression.
-    Prevents future data leakage by training only on indices < t for every test match t.
+    Strictly chronological Train -> Validation -> Holdout Test evaluation.
+    Trains StandardScaler + L2 LogisticRegression on Train split only, selects
+    temperature calibration T strictly on Validation split, and evaluates
+    out-of-sample on unseen Holdout Test matches.
     """
-    probs_list: List[np.ndarray] = []
-    y_true: List[int] = []
+    n = len(outcomes)
+    train_end = int(n * train_ratio)
+    val_end = int(n * (train_ratio + val_ratio))
 
-    for t in range(min_warmup, len(outcomes)):
-        x_train, y_train = features[:t], outcomes[:t]
-        if len(np.unique(y_train)) < 3:
-            continue
-        clf = LogisticRegression(max_iter=500)
-        clf.fit(x_train, y_train)
-        p = clf.predict_proba(features[t : t + 1])[0]
-        probs_list.append(p)
-        y_true.append(int(outcomes[t]))
+    if train_end < 15 or (val_end - train_end) < 5 or (n - val_end) < 5:
+        return {
+            "evaluated": 0,
+            "train_count": train_end,
+            "val_count": max(0, val_end - train_end),
+            "test_count": max(0, n - val_end),
+            "log_loss": 0.0,
+            "brier_multi": 0.0,
+            "accuracy": 0.0,
+            "macro_f1": 0.0,
+            "confusion_matrix": [[0, 0, 0], [0, 0, 0], [0, 0, 0]],
+        }
 
-    if not y_true:
-        return {"evaluated": 0, "log_loss": 0.0, "brier_multi": 0.0, "accuracy": 0.0}
+    x_train, y_train = features[:train_end], outcomes[:train_end]
+    x_val, y_val = features[train_end:val_end], outcomes[train_end:val_end]
+    x_test, y_test = features[val_end:], outcomes[val_end:]
 
-    p_arr = np.vstack(probs_list)
-    y_arr = np.array(y_true)
-    ll = float(log_loss(y_arr, p_arr, labels=[0, 1, 2]))
-    acc = float((np.argmax(p_arr, axis=1) == y_arr).mean())
+    scaler = StandardScaler()
+    x_train_s = scaler.fit_transform(x_train)
+    x_val_s = scaler.transform(x_val)
+    x_test_s = scaler.transform(x_test)
+
+    clf = LogisticRegression(C=0.5, max_iter=1000)
+    clf.fit(x_train_s, y_train)
+
+    # Temperature scaling fit on Validation decision logits only
+    val_logits = clf.decision_function(x_val_s)
+    best_temp = 1.0
+    best_val_ll = float("inf")
+    for temp in [0.75, 0.9, 1.0, 1.15, 1.3, 1.5, 1.75]:
+        scaled = val_logits / temp
+        scaled -= scaled.max(axis=1, keepdims=True)
+        exp_v = np.exp(scaled)
+        probs_v = exp_v / exp_v.sum(axis=1, keepdims=True)
+        ll_v = float(log_loss(y_val, probs_v, labels=[0, 1, 2]))
+        if ll_v < best_val_ll:
+            best_val_ll = ll_v
+            best_temp = temp
+
+    test_logits = clf.decision_function(x_test_s) / best_temp
+    test_logits -= test_logits.max(axis=1, keepdims=True)
+    exp_t = np.exp(test_logits)
+    p_test = exp_t / exp_t.sum(axis=1, keepdims=True)
+
+    y_pred = np.argmax(p_test, axis=1)
+    ll = float(log_loss(y_test, p_test, labels=[0, 1, 2]))
+    acc = float((y_pred == y_test).mean())
     brier = float(
-        sum(brier_score_loss((y_arr == c).astype(int), p_arr[:, c]) for c in range(3))
+        sum(brier_score_loss((y_test == c).astype(int), p_test[:, c]) for c in range(3))
     )
+    macro_f1 = float(f1_score(y_test, y_pred, labels=[0, 1, 2], average="macro", zero_division=0))
+    cm: List[List[int]] = confusion_matrix(y_test, y_pred, labels=[0, 1, 2]).tolist()
+    report = classification_report(y_test, y_pred, labels=[0, 1, 2], output_dict=True, zero_division=0)
+
     return {
-        "evaluated": len(y_true),
+        "evaluated": int(len(y_test)),
+        "train_count": int(len(y_train)),
+        "val_count": int(len(y_val)),
+        "test_count": int(len(y_test)),
+        "temperature": best_temp,
         "log_loss": round(ll, 4),
         "brier_multi": round(brier, 4),
         "accuracy": round(acc, 4),
+        "macro_f1": round(macro_f1, 4),
+        "confusion_matrix": cm,
+        "per_outcome": report,
     }

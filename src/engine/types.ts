@@ -1,10 +1,30 @@
 export type Language = 'en' | 'ar';
 
-export type MatchStatus = 'scheduled' | 'live' | 'completed' | 'postponed';
+export type CanonicalFixtureStatus =
+  | 'SCHEDULED'
+  | 'TIMED'
+  | 'LIVE'
+  | 'FINISHED'
+  | 'POSTPONED'
+  | 'CANCELLED'
+  | 'ABANDONED'
+  | 'UNKNOWN';
+
+export type MatchStatus =
+  | 'scheduled'
+  | 'timed'
+  | 'live'
+  | 'completed'
+  | 'postponed'
+  | 'cancelled'
+  | 'abandoned'
+  | 'unknown';
 
 export type ValidationStatus = 'verified' | 'partial' | 'insufficient';
 
 export type OutcomeCode = 'H' | 'D' | 'A';
+
+export type MostLikelyOutcome = 'HOME_WIN' | 'DRAW' | 'AWAY_WIN';
 
 export interface DataProvenance {
   sourceId: string;
@@ -87,6 +107,9 @@ export interface FootballMatch {
   season: string;
   kickoffIso: string;
   status: MatchStatus;
+  authoritativeStatus?: CanonicalFixtureStatus;
+  rawProviderStatus?: string;
+  statusReason?: string;
   homeTeamId: string;
   homeTeamName: string;
   homeLogoUrl?: string;
@@ -149,6 +172,7 @@ export interface ModelParameters {
   eloBlendWeight: number;
   timeDecayHalfLifeDays: number;
   shrinkagePriorMatches: number;
+  temperature?: number;
 }
 
 export interface MatchPrediction {
@@ -161,9 +185,12 @@ export interface MatchPrediction {
   kickoffIso: string;
   predictedAt: string;
   modelVersion: string;
+  fixtureStatus?: CanonicalFixtureStatus;
   homeWinProb: number;
   drawProb: number;
   awayWinProb: number;
+  mostLikelyOutcome: MostLikelyOutcome;
+  mostLikelyProb: number;
   expectedHomeGoals: number;
   expectedAwayGoals: number;
   topScorelines: ScorelineProbability[];
@@ -209,6 +236,8 @@ export interface EvaluatedPredictionRecord {
   matchId: string;
   leagueId: string;
   kickoffIso: string;
+  homeTeamId?: string;
+  awayTeamId?: string;
   homeTeamName: string;
   awayTeamName: string;
   modelVersion: string;
@@ -236,7 +265,14 @@ export interface OutcomePrecisionRecall {
   outcome: OutcomeCode;
   precision: number;
   recall: number;
+  f1Score: number;
   support: number;
+}
+
+export interface ConfusionMatrix3x3 {
+  labels: ['H', 'D', 'A'];
+  /** rows = actual H/D/A, cols = predicted H/D/A */
+  counts: [[number, number, number], [number, number, number], [number, number, number]];
 }
 
 export interface LeaguePerformanceMetric {
@@ -245,6 +281,35 @@ export interface LeaguePerformanceMetric {
   accuracy: number;
   logLoss: number;
   brierScore: number;
+}
+
+export interface TeamPerformanceMetric {
+  teamId: string;
+  teamName: string;
+  leagueId: string;
+  matchesEvaluated: number;
+  accuracy: number;
+  logLoss: number;
+  brierScore: number;
+}
+
+export interface PeriodPerformanceMetric {
+  periodKey: string;
+  matchesEvaluated: number;
+  accuracy: number;
+  logLoss: number;
+  brierScore: number;
+}
+
+export interface ConfidenceRangeMetric {
+  rangeLabel: string;
+  minProb: number;
+  maxProb: number;
+  matchesCount: number;
+  expectedAccuracy: number;
+  observedAccuracy: number;
+  calibrationGap: number;
+  logLoss: number;
 }
 
 export interface ConfidenceTierMetric {
@@ -257,20 +322,45 @@ export interface ConfidenceTierMetric {
   logLoss: number;
 }
 
+export interface DiagnosticInsight {
+  severity: 'warning' | 'info';
+  category: 'overconfidence' | 'weak_outcome' | 'weak_league' | 'insufficient_data' | 'feature_error';
+  messageEn: string;
+  messageAr: string;
+}
+
 export interface ModelVersionReport {
   modelVersion: string;
+  splitLabel?: 'holdout_test' | 'walk_forward';
   parameters: ModelParameters;
   matchesEvaluated: number;
   coveragePct: number;
   accuracy: number;
   logLoss: number;
   brierScore: number;
+  macroF1: number;
   calibrationErrorEce: number;
+  confusionMatrix: ConfusionMatrix3x3;
   calibrationBins: CalibrationBin[];
   perOutcome: OutcomePrecisionRecall[];
   byLeague: LeaguePerformanceMetric[];
+  byTeam?: TeamPerformanceMetric[];
+  byPeriod?: PeriodPerformanceMetric[];
+  byConfidenceRange?: ConfidenceRangeMetric[];
   confidenceTiers?: ConfidenceTierMetric[];
+  diagnostics?: DiagnosticInsight[];
   isActiveChampion: boolean;
+}
+
+export interface SplitMetadata {
+  totalCompleted: number;
+  trainCount: number;
+  validationCount: number;
+  testCount: number;
+  trainEndIso: string;
+  validationEndIso: string;
+  testStartIso: string;
+  testEndIso: string;
 }
 
 export interface ChallengerEvaluationResult {
@@ -284,3 +374,47 @@ export interface ChallengerEvaluationResult {
   evaluatedMatches: number;
   evaluatedAt: string;
 }
+
+export interface TrackedPredictionRecord {
+  fixtureId: string;
+  leagueId: string;
+  homeTeamId: string;
+  homeTeam: string;
+  awayTeamId: string;
+  awayTeam: string;
+  kickoffTimestamp: string;
+  predictionTimestamp: string;
+  homeWinProb: number;
+  drawProb: number;
+  awayWinProb: number;
+  mostLikelyOutcome: MostLikelyOutcome;
+  expectedHomeGoals: number;
+  expectedAwayGoals: number;
+  bttsProb: number;
+  over25Prob: number;
+  dataQuality: 'high' | 'moderate' | 'insufficient';
+  confidenceLevel: 'high' | 'moderate' | 'low' | 'insufficient_data';
+  modelVersion: string;
+  status: 'PENDING' | 'SETTLED' | 'VOID';
+  actualHomeScore: number | null;
+  actualAwayScore: number | null;
+  actualOutcome: OutcomeCode | null;
+  isCorrect: boolean | null;
+  logLoss: number | null;
+  brierScore: number | null;
+  settledAt: string | null;
+}
+
+export interface TrackerSummaryReport {
+  totalTracked: number;
+  pendingCount: number;
+  settledCount: number;
+  voidCount: number;
+  accuracy: number;
+  logLoss: number;
+  brierScore: number;
+  macroF1: number;
+  confusionMatrix: ConfusionMatrix3x3;
+  records: TrackedPredictionRecord[];
+}
+

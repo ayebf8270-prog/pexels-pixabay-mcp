@@ -33,7 +33,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
   matches,
   onOpenPrediction,
 }) => {
-  const [statusFilter, setStatusFilter] = useState<'all' | MatchStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'live' | 'upcoming' | 'completed' | 'exceptions'>('all');
   const [leagueFilter, setLeagueFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [selectedMatch, setSelectedMatch] = useState<FootballMatch | null>(null);
@@ -47,8 +47,18 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
     return l ? (lang === 'ar' ? l.nameAr : l.nameEn) : id;
   };
 
+  const isUpcomingStatus = (s: MatchStatus) => s === 'scheduled' || s === 'timed';
+  const isExceptionStatus = (s: MatchStatus) =>
+    s === 'postponed' || s === 'cancelled' || s === 'abandoned' || s === 'unknown';
+
   const filtered = matches
-    .filter((m) => (statusFilter === 'all' ? true : m.status === statusFilter))
+    .filter((m) => {
+      if (statusFilter === 'all') return true;
+      if (statusFilter === 'live') return m.status === 'live';
+      if (statusFilter === 'upcoming') return isUpcomingStatus(m.status);
+      if (statusFilter === 'completed') return m.status === 'completed';
+      return isExceptionStatus(m.status);
+    })
     .filter((m) => (leagueFilter === 'all' ? true : m.leagueId === leagueFilter))
     .filter((m) => {
       if (!query.trim()) return true;
@@ -61,7 +71,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
     .sort((a, b) => {
       if (a.status === 'live' && b.status !== 'live') return -1;
       if (b.status === 'live' && a.status !== 'live') return 1;
-      if (a.status === 'scheduled' && b.status === 'scheduled') {
+      if (isUpcomingStatus(a.status) && isUpcomingStatus(b.status)) {
         return new Date(a.kickoffIso).getTime() - new Date(b.kickoffIso).getTime();
       }
       return new Date(b.kickoffIso).getTime() - new Date(a.kickoffIso).getTime();
@@ -92,19 +102,34 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
     }
   };
 
-  const statusLabel = (s: MatchStatus) => {
-    if (s === 'live') return t.statusLive;
-    if (s === 'scheduled') return t.statusScheduled;
-    if (s === 'completed') return t.statusCompleted;
-    return t.statusPostponed;
+  const statusLabel = (s: MatchStatus, auth?: FootballMatch['authoritativeStatus']) => {
+    const code = auth ?? (s === 'completed' ? 'FINISHED' : s.toUpperCase());
+    switch (code) {
+      case 'LIVE':
+        return t.statusLive;
+      case 'SCHEDULED':
+        return t.statusScheduled;
+      case 'TIMED':
+        return t.statusTimed;
+      case 'FINISHED':
+        return t.statusCompleted;
+      case 'POSTPONED':
+        return t.statusPostponed;
+      case 'CANCELLED':
+        return t.statusCancelled;
+      case 'ABANDONED':
+        return t.statusAbandoned;
+      default:
+        return t.statusUnknown;
+    }
   };
 
   return (
     <div className="space-y-6">
       {/* Controls Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-          {(['all', 'live', 'scheduled', 'completed'] as const).map((st) => (
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+          {(['all', 'live', 'upcoming', 'completed', 'exceptions'] as const).map((st) => (
             <button
               key={st}
               type="button"
@@ -121,9 +146,11 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                   : 'All'
                 : st === 'live'
                   ? t.statusLive
-                  : st === 'scheduled'
+                  : st === 'upcoming'
                     ? t.upcomingMatchesTitle
-                    : t.completedMatchesTitle}
+                    : st === 'completed'
+                      ? t.completedMatchesTitle
+                      : t.statusExceptionsFilter}
             </button>
           ))}
         </div>
@@ -192,7 +219,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                         }
                       >
                         {m.status === 'live' && <Radio className="w-3 h-3 inline me-1" />}
-                        {statusLabel(m.status)}
+                        {statusLabel(m.status, m.authoritativeStatus)}
                       </span>
                     </div>
                     <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-3">
@@ -221,7 +248,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    {m.status === 'scheduled' && (
+                    {isUpcomingStatus(m.status) && new Date(m.kickoffIso).getTime() > Date.now() && (
                       <button
                         type="button"
                         onClick={() => onOpenPrediction(m.id)}

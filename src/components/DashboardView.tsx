@@ -67,6 +67,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return l ? (lang === 'ar' ? l.nameAr : l.nameEn) : id;
   };
 
+  const renderMostLikelyLabel = (p: MatchPrediction) => {
+    if (p.mostLikelyOutcome === 'DRAW') return t.drawOutcomeBadge;
+    return p.mostLikelyOutcome === 'HOME_WIN' ? p.homeTeamName : p.awayTeamName;
+  };
+
   return (
     <div className="space-y-8">
       {/* League Filter Row */}
@@ -243,6 +248,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     style={{ width: `${featuredPred.awayWinProb * 100}%` }}
                   />
                 </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono-tabular">
+                  <span className="text-slate-600 dark:text-slate-300">
+                    {t.mostLikelyLabel}:{' '}
+                    <strong className="text-emerald-600 dark:text-emerald-400">
+                      {renderMostLikelyLabel(featuredPred)} ({(featuredPred.mostLikelyProb * 100).toFixed(1)}%)
+                    </strong>
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {featuredPred.fixtureStatus ?? 'SCHEDULED'} ·{' '}
+                    {featuredPred.dataQuality === 'high'
+                      ? t.qualityHigh
+                      : featuredPred.dataQuality === 'moderate'
+                        ? t.qualityModerate
+                        : t.qualityInsufficient}
+                  </span>
+                </div>
               </div>
 
               {/* Secondary Markets & Top Scorelines */}
@@ -371,6 +392,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <th className="py-2 text-end font-medium">1</th>
                   <th className="py-2 text-end font-medium">X</th>
                   <th className="py-2 text-end font-medium">2</th>
+                  <th className="py-2 text-end font-medium">{t.predictedCol}</th>
                   <th className="py-2 text-end font-medium">xG</th>
                 </tr>
               </thead>
@@ -389,7 +411,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         {p.homeTeamName} vs {p.awayTeamName}
                       </button>
                       <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
-                        {getLeagueName(p.leagueId)} · {formatMatchDateTime(p.kickoffIso, lang)}
+                        {getLeagueName(p.leagueId)} · {formatMatchDateTime(p.kickoffIso, lang)} ·{' '}
+                        {p.fixtureStatus ?? 'SCHEDULED'}
                       </div>
                     </td>
                     <td className="py-2.5 text-end font-mono-tabular text-slate-800 dark:text-slate-200">
@@ -400,6 +423,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </td>
                     <td className="py-2.5 text-end font-mono-tabular text-slate-800 dark:text-slate-200">
                       {(p.awayWinProb * 100).toFixed(0)}%
+                    </td>
+                    <td className="py-2.5 text-end text-xs font-medium text-slate-800 dark:text-slate-200">
+                      {renderMostLikelyLabel(p)}
                     </td>
                     <td className="py-2.5 text-end font-mono-tabular text-emerald-600 dark:text-emerald-400">
                       <span dir="ltr" className="inline-block">

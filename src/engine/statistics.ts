@@ -1,7 +1,15 @@
+import { normalizeClubKey } from './clubIdentity.ts';
+import { fromLegacyMatchStatus } from './fixtureValidation.ts';
+import {
+  buildMatchFeatureVector,
+  predictLogisticProbs,
+  type TrainedLogisticModel,
+} from './mlModel.ts';
 import type {
   FootballMatch,
   MatchPrediction,
   ModelParameters,
+  MostLikelyOutcome,
   OddsComparisonResult,
   OutcomeCode,
   ScorelineProbability,
@@ -48,6 +56,78 @@ function roundTo(value: number, decimals: number): number {
   return Math.round(value * factor) / factor;
 }
 
+/**
+ * Exact 1X2 normalization using Hamilton largest-remainder method in 10,000 basis points.
+ * Guarantees homeWinProb + drawProb + awayWinProb === 1.0 exactly with zero negative values.
+ */
+export function normalizeProbabilityTriple(
+  rawHome: number,
+  rawDraw: number,
+  rawAway: number,
+): { homeWinProb: number; drawProb: number; awayWinProb: number } {
+  const h = Number.isFinite(rawHome) && rawHome > 0 ? rawHome : 0;
+  const d = Number.isFinite(rawDraw) && rawDraw > 0 ? rawDraw : 0;
+  const a = Number.isFinite(rawAway) && rawAway > 0 ? rawAway : 0;
+  const sum = h + d + a;
+
+  const weights =
+    sum > 0 ? [h / sum, d / sum, a / sum] : [0.45, 0.27, 0.28];
+
+  const TOTAL_BP = 10_000;
+  const exactBp = weights.map((w) => w * TOTAL_BP);
+  const floored = exactBp.map((v) => Math.floor(v));
+  let remainder = TOTAL_BP - (floored[0] + floored[1] + floored[2]);
+
+  const order = exactBp
+    .map((v, idx) => ({ idx, frac: v - floored[idx] }))
+    .sort((x, y) => y.frac - x.frac);
+
+  for (let i = 0; i < order.length && remainder > 0; i++) {
+    floored[order[i].idx] += 1;
+    remainder -= 1;
+  }
+
+  return {
+    homeWinProb: floored[0] / TOTAL_BP,
+    drawProb: floored[1] / TOTAL_BP,
+    awayWinProb: floored[2] / TOTAL_BP,
+  };
+}
+
+/**
+ * Identifies the single highest 1X2 probability outcome automatically.
+ * Explicitly returns 'DRAW' whenever drawProb is highest (instead of defaulting to a team).
+ */
+export function deriveMostLikelyOutcome(
+  homeWinProb: number,
+  drawProb: number,
+  awayWinProb: number,
+): {
+  mostLikelyOutcome: MostLikelyOutcome;
+  mostLikelyProb: number;
+  outcomeCode: OutcomeCode;
+} {
+  if (drawProb >= homeWinProb && drawProb >= awayWinProb) {
+    return {
+      mostLikelyOutcome: 'DRAW',
+      mostLikelyProb: drawProb,
+      outcomeCode: 'D',
+    };
+  }
+  if (homeWinProb >= awayWinProb) {
+    return {
+      mostLikelyOutcome: 'HOME_WIN',
+      mostLikelyProb: homeWinProb,
+      outcomeCode: 'H',
+    };
+  }
+  return {
+    mostLikelyOutcome: 'AWAY_WIN',
+    mostLikelyProb: awayWinProb,
+    outcomeCode: 'A',
+  };
+}
+
 export function poissonPmf(k: number, lambda: number): number {
   if (lambda <= 0) return k === 0 ? 1 : 0;
   let fact = 1;
@@ -72,14 +152,36 @@ export function dixonColesTau(
   return 1;
 }
 
+function isSameClubSide(
+  matchTeamId: string,
+  matchTeamName: string,
+  matchLeagueId: string,
+  targetTeamId: string,
+  targetClubKey: string,
+  targetLeagueId: string,
+): boolean {
+  if (matchTeamId === targetTeamId) return true;
+  return (
+    Boolean(targetClubKey) &&
+    matchLeagueId === targetLeagueId &&
+    normalizeClubKey(matchTeamName) === targetClubKey
+  );
+}
+
 export function computeChronologicalEloMap(
   completedMatches: FootballMatch[],
   params: ModelParameters,
 ): Map<string, number> {
   const elo = new Map<string, number>();
   const sorted = [...completedMatches]
-    .filter((m) => m.status === 'completed' && m.homeScore !== null && m.awayScore !== null)
-    .sort((a, b) => new Date(a.kickoffIso).getTime() - new Date(b.kickoffIso).getTime());
+    .filter(
+      (m) =>
+        m.status === 'completed' &&
+        typeof m.homeScore === 'number' &&
+        typeof m.awayScore === 'number' &&
+        Number.isFinite(Date.parse(m.kickoffIso)),
+    )
+    .sort((a, b) => Date.parse(a.kickoffIso) - Date.parse(b.kickoffIso));
 
   for (const m of sorted) {
     const rH = elo.get(m.homeTeamId) ?? 1500;
@@ -90,11 +192,14 @@ export function computeChronologicalEloMap(
     const expH = 1 / (1 + Math.pow(10, (rA - (rH + params.homeAdvantageElo)) / 400));
     const actualH = hs > as ? 1 : hs === as ? 0.5 : 0;
     const goalDiff = Math.abs(hs - as);
-    const movMultiplier = goalDiff <= 1 ? 1 : Math.log(goalDiff + 1) * (2.2 / ((hs > as ? rH - rA : rA - rH) * 0.001 + 2.2));
+    const movMultiplier =
+      goalDiff <= 1
+        ? 1
+        : Math.log(goalDiff + 1) * (2.2 / ((hs > as ? rH - rA : rA - rH) * 0.001 + 2.2));
     const kFactor = 24 * movMultiplier;
 
     elo.set(m.homeTeamId, rH + kFactor * (actualH - expH));
-    elo.set(m.awayTeamId, rA + kFactor * ((1 - actualH) - (1 - expH)));
+    elo.set(m.awayTeamId, rA + kFactor * (1 - actualH - (1 - expH)));
   }
 
   return elo;
@@ -102,6 +207,8 @@ export function computeChronologicalEloMap(
 
 function summarizeWindow(
   teamId: string,
+  teamClubKey: string,
+  leagueId: string,
   matches: FootballMatch[],
   eloMap: Map<string, number>,
 ): WindowMetrics {
@@ -128,7 +235,14 @@ function summarizeWindow(
   const formChars: string[] = [];
 
   for (const m of matches) {
-    const isHome = m.homeTeamId === teamId;
+    const isHome = isSameClubSide(
+      m.homeTeamId,
+      m.homeTeamName,
+      m.leagueId,
+      teamId,
+      teamClubKey,
+      leagueId,
+    );
     const scored = (isHome ? m.homeScore : m.awayScore) ?? 0;
     const conceded = (isHome ? m.awayScore : m.homeScore) ?? 0;
     const oppId = isHome ? m.awayTeamId : m.homeTeamId;
@@ -171,23 +285,32 @@ export function buildTeamProfile(
   params: ModelParameters = DEFAULT_CHAMPION_PARAMS,
   eloMapInput?: Map<string, number>,
 ): TeamAnalysisProfile {
-  const refMs = new Date(referenceIso).getTime();
+  const refMs = Date.parse(referenceIso);
+  const safeRefMs = Number.isFinite(refMs) ? refMs : Date.now();
+  const teamClubKey = normalizeClubKey(teamName);
+
   const completedPrior = priorMatches
     .filter(
       (m) =>
         m.status === 'completed' &&
-        m.homeScore !== null &&
-        m.awayScore !== null &&
-        new Date(m.kickoffIso).getTime() < refMs,
+        typeof m.homeScore === 'number' &&
+        typeof m.awayScore === 'number' &&
+        Date.parse(m.kickoffIso) < safeRefMs,
     )
-    .sort((a, b) => new Date(b.kickoffIso).getTime() - new Date(a.kickoffIso).getTime());
+    .sort((a, b) => Date.parse(b.kickoffIso) - Date.parse(a.kickoffIso));
 
   const eloMap = eloMapInput ?? computeChronologicalEloMap(completedPrior, params);
   const teamMatches = completedPrior.filter(
-    (m) => m.homeTeamId === teamId || m.awayTeamId === teamId,
+    (m) =>
+      isSameClubSide(m.homeTeamId, m.homeTeamName, m.leagueId, teamId, teamClubKey, leagueId) ||
+      isSameClubSide(m.awayTeamId, m.awayTeamName, m.leagueId, teamId, teamClubKey, leagueId),
   );
-  const homeMatches = teamMatches.filter((m) => m.homeTeamId === teamId);
-  const awayMatches = teamMatches.filter((m) => m.awayTeamId === teamId);
+  const homeMatches = teamMatches.filter((m) =>
+    isSameClubSide(m.homeTeamId, m.homeTeamName, m.leagueId, teamId, teamClubKey, leagueId),
+  );
+  const awayMatches = teamMatches.filter((m) =>
+    isSameClubSide(m.awayTeamId, m.awayTeamName, m.leagueId, teamId, teamClubKey, leagueId),
+  );
 
   const leagueMatches = completedPrior.filter((m) => m.leagueId === leagueId);
   const pool = leagueMatches.length >= 10 ? leagueMatches : completedPrior;
@@ -203,9 +326,16 @@ export function buildTeamProfile(
     let gaSum = 0;
     const halfLife = Math.max(7, params.timeDecayHalfLifeDays);
     for (const m of subset) {
-      const ageDays = Math.max(0, (refMs - new Date(m.kickoffIso).getTime()) / 86400000);
+      const ageDays = Math.max(0, (safeRefMs - Date.parse(m.kickoffIso)) / 86400000);
       const w = Math.exp((-Math.LN2 * ageDays) / halfLife);
-      const isHome = m.homeTeamId === teamId;
+      const isHome = isSameClubSide(
+        m.homeTeamId,
+        m.homeTeamName,
+        m.leagueId,
+        teamId,
+        teamClubKey,
+        leagueId,
+      );
       gfSum += w * ((isHome ? m.homeScore : m.awayScore) ?? 0);
       gaSum += w * ((isHome ? m.awayScore : m.homeScore) ?? 0);
       wSum += w;
@@ -225,18 +355,35 @@ export function buildTeamProfile(
 
   let restDays: number | null = null;
   if (teamMatches.length > 0) {
-    const lastMs = new Date(teamMatches[0].kickoffIso).getTime();
-    restDays = roundTo(Math.max(0, (refMs - lastMs) / 86400000), 1);
+    const lastMs = Date.parse(teamMatches[0].kickoffIso);
+    restDays = roundTo(Math.max(0, (safeRefMs - lastMs) / 86400000), 1);
   }
 
   const dataQuality: 'high' | 'moderate' | 'insufficient' =
     teamMatches.length >= 10 ? 'high' : teamMatches.length >= 3 ? 'moderate' : 'insufficient';
 
+  // Resolve Elo via exact ID or matched historical entry
+  let resolvedElo = eloMap.get(teamId);
+  if (resolvedElo === undefined && teamMatches.length > 0) {
+    const latest = teamMatches[0];
+    const matchedId = isSameClubSide(
+      latest.homeTeamId,
+      latest.homeTeamName,
+      latest.leagueId,
+      teamId,
+      teamClubKey,
+      leagueId,
+    )
+      ? latest.homeTeamId
+      : latest.awayTeamId;
+    resolvedElo = eloMap.get(matchedId);
+  }
+
   return {
     teamId,
     teamName,
     leagueId,
-    eloRating: Math.round(eloMap.get(teamId) ?? 1500),
+    eloRating: Math.round(resolvedElo ?? 1500),
     attackStrength: roundTo(overall.attack, 3),
     defenseWeakness: roundTo(overall.defense, 3),
     homeAttackStrength: roundTo(homeRates.attack, 3),
@@ -244,11 +391,11 @@ export function buildTeamProfile(
     awayAttackStrength: roundTo(awayRates.attack, 3),
     awayDefenseWeakness: roundTo(awayRates.defense, 3),
     restDays,
-    last5: summarizeWindow(teamId, teamMatches.slice(0, 5), eloMap),
-    last10: summarizeWindow(teamId, teamMatches.slice(0, 10), eloMap),
-    last20: summarizeWindow(teamId, teamMatches.slice(0, 20), eloMap),
-    homeSplit: summarizeWindow(teamId, homeMatches.slice(0, 10), eloMap),
-    awaySplit: summarizeWindow(teamId, awayMatches.slice(0, 10), eloMap),
+    last5: summarizeWindow(teamId, teamClubKey, leagueId, teamMatches.slice(0, 5), eloMap),
+    last10: summarizeWindow(teamId, teamClubKey, leagueId, teamMatches.slice(0, 10), eloMap),
+    last20: summarizeWindow(teamId, teamClubKey, leagueId, teamMatches.slice(0, 20), eloMap),
+    homeSplit: summarizeWindow(teamId, teamClubKey, leagueId, homeMatches.slice(0, 10), eloMap),
+    awaySplit: summarizeWindow(teamId, teamClubKey, leagueId, awayMatches.slice(0, 10), eloMap),
     dataQuality,
   };
 }
@@ -258,14 +405,16 @@ export function predictMatch(
   historicalMatches: FootballMatch[],
   params: ModelParameters = DEFAULT_CHAMPION_PARAMS,
   eloMapInput?: Map<string, number>,
+  trainedMlModel?: TrainedLogisticModel | null,
 ): MatchPrediction {
-  const refMs = new Date(match.kickoffIso).getTime();
+  const refMs = Date.parse(match.kickoffIso);
+  const safeRefMs = Number.isFinite(refMs) ? refMs : Date.now();
   const priorMatches = historicalMatches.filter(
     (m) =>
       m.status === 'completed' &&
-      m.homeScore !== null &&
-      m.awayScore !== null &&
-      new Date(m.kickoffIso).getTime() < refMs,
+      typeof m.homeScore === 'number' &&
+      typeof m.awayScore === 'number' &&
+      Date.parse(m.kickoffIso) < safeRefMs,
   );
 
   const eloMap = eloMapInput ?? computeChronologicalEloMap(priorMatches, params);
@@ -308,27 +457,67 @@ export function predictMatch(
   const awayRestFactor =
     awayProfile.restDays !== null && awayProfile.restDays < 4 ? 0.96 : 1.0;
 
-  // H2H adjustment (small Bayesian nudge)
-  const h2hMatches = priorMatches.filter(
-    (m) =>
-      (m.homeTeamId === match.homeTeamId && m.awayTeamId === match.awayTeamId) ||
-      (m.homeTeamId === match.awayTeamId && m.awayTeamId === match.homeTeamId),
-  );
+  // H2H historical summary strictly before kickoff
+  const homeClubKey = normalizeClubKey(match.homeTeamName);
+  const awayClubKey = normalizeClubKey(match.awayTeamName);
+  const h2hMatches = priorMatches.filter((m) => {
+    const hMatchHome = isSameClubSide(
+      m.homeTeamId,
+      m.homeTeamName,
+      m.leagueId,
+      match.homeTeamId,
+      homeClubKey,
+      match.leagueId,
+    );
+    const aMatchAway = isSameClubSide(
+      m.awayTeamId,
+      m.awayTeamName,
+      m.leagueId,
+      match.awayTeamId,
+      awayClubKey,
+      match.leagueId,
+    );
+    const hMatchAway = isSameClubSide(
+      m.awayTeamId,
+      m.awayTeamName,
+      m.leagueId,
+      match.homeTeamId,
+      homeClubKey,
+      match.leagueId,
+    );
+    const aMatchHome = isSameClubSide(
+      m.homeTeamId,
+      m.homeTeamName,
+      m.leagueId,
+      match.awayTeamId,
+      awayClubKey,
+      match.leagueId,
+    );
+    return (hMatchHome && aMatchAway) || (hMatchAway && aMatchHome);
+  });
+
   let h2hHomeWins = 0;
   let h2hDraws = 0;
   let h2hAwayWins = 0;
   for (const hm of h2hMatches) {
-    const hWin = (hm.homeScore ?? 0) > (hm.awayScore ?? 0);
-    const aWin = (hm.awayScore ?? 0) > (hm.homeScore ?? 0);
-    if ((hm.homeScore ?? 0) === (hm.awayScore ?? 0)) {
+    const hs = hm.homeScore ?? 0;
+    const as = hm.awayScore ?? 0;
+    if (hs === as) {
       h2hDraws++;
-    } else if (
-      (hm.homeTeamId === match.homeTeamId && hWin) ||
-      (hm.awayTeamId === match.homeTeamId && aWin)
-    ) {
-      h2hHomeWins++;
     } else {
-      h2hAwayWins++;
+      const homeWasCurrentHome = isSameClubSide(
+        hm.homeTeamId,
+        hm.homeTeamName,
+        hm.leagueId,
+        match.homeTeamId,
+        homeClubKey,
+        match.leagueId,
+      );
+      if ((homeWasCurrentHome && hs > as) || (!homeWasCurrentHome && as > hs)) {
+        h2hHomeWins++;
+      } else {
+        h2hAwayWins++;
+      }
     }
   }
 
@@ -392,14 +581,46 @@ export function predictMatch(
   const eloAway = (1 - eloDraw) * (1 - eloExpect);
 
   const wElo = clamp(params.eloBlendWeight, 0, 0.6);
-  const rawHome = (1 - wElo) * poissonHome + wElo * eloHome;
-  const rawDraw = (1 - wElo) * poissonDraw + wElo * eloDraw;
-  const rawAway = (1 - wElo) * poissonAway + wElo * eloAway;
-  const norm = rawHome + rawDraw + rawAway;
+  let rawHome = (1 - wElo) * poissonHome + wElo * eloHome;
+  let rawDraw = (1 - wElo) * poissonDraw + wElo * eloDraw;
+  let rawAway = (1 - wElo) * poissonAway + wElo * eloAway;
+  let activeModelVersion = params.version;
 
-  const homeWinProb = roundTo(rawHome / norm, 4);
-  const drawProb = roundTo(rawDraw / norm, 4);
-  const awayWinProb = roundTo(Math.max(0, 1 - homeWinProb - drawProb), 4);
+  // Optional calibrated Multinomial Logistic Regression ensemble when trained model is provided
+  if (trainedMlModel) {
+    const feats = buildMatchFeatureVector({
+      dcHome: rawHome,
+      dcDraw: rawDraw,
+      dcAway: rawAway,
+      homeElo: homeProfile.eloRating,
+      awayElo: awayProfile.eloRating,
+      homeAdvElo: params.homeAdvantageElo,
+      lambdaHome,
+      lambdaAway,
+      homeL5Ppg: homeProfile.last5.pointsPerGame,
+      awayL5Ppg: awayProfile.last5.pointsPerGame,
+      homeRestDays: homeProfile.restDays,
+      awayRestDays: awayProfile.restDays,
+      homeMatchesCount: homeProfile.last20.matchesCount,
+      awayMatchesCount: awayProfile.last20.matchesCount,
+    });
+    const mlProbs = predictLogisticProbs(trainedMlModel, feats);
+    rawHome = 0.5 * rawHome + 0.5 * mlProbs[0];
+    rawDraw = 0.5 * rawDraw + 0.5 * mlProbs[1];
+    rawAway = 0.5 * rawAway + 0.5 * mlProbs[2];
+    activeModelVersion = trainedMlModel.version;
+  }
+
+  const { homeWinProb, drawProb, awayWinProb } = normalizeProbabilityTriple(
+    rawHome,
+    rawDraw,
+    rawAway,
+  );
+  const { mostLikelyOutcome, mostLikelyProb } = deriveMostLikelyOutcome(
+    homeWinProb,
+    drawProb,
+    awayWinProb,
+  );
 
   // First-half (1H) intensity ~ 44% of full-time goals
   const fhLambdaH = lambdaHome * 0.44;
@@ -407,19 +628,15 @@ export function predictMatch(
   let fhH = 0;
   let fhD = 0;
   let fhA = 0;
-  let fhMass = 0;
   for (let i = 0; i <= 4; i++) {
     for (let j = 0; j <= 4; j++) {
       const p = poissonPmf(i, fhLambdaH) * poissonPmf(j, fhLambdaA);
-      fhMass += p;
       if (i > j) fhH += p;
       else if (i === j) fhD += p;
       else fhA += p;
     }
   }
-  const firstHalfHomeProb = roundTo(fhH / fhMass, 4);
-  const firstHalfDrawProb = roundTo(fhD / fhMass, 4);
-  const firstHalfAwayProb = roundTo(Math.max(0, 1 - firstHalfHomeProb - firstHalfDrawProb), 4);
+  const fhTriple = normalizeProbabilityTriple(fhH, fhD, fhA);
 
   scorelines.sort((a, b) => b.probability - a.probability);
   const topScorelines = scorelines.slice(0, 6).map((s) => ({
@@ -440,25 +657,37 @@ export function predictMatch(
         ? 'high'
         : 'moderate';
 
-  const maxProb = Math.max(homeWinProb, drawProb, awayWinProb);
   const confidenceLevel: MatchPrediction['confidenceLevel'] =
     dataQuality === 'insufficient'
       ? 'insufficient_data'
-      : maxProb >= 0.56 && dataQuality === 'high'
+      : mostLikelyProb >= 0.56 && dataQuality === 'high'
         ? 'high'
-        : maxProb >= 0.43
+        : mostLikelyProb >= 0.43
           ? 'moderate'
           : 'low';
 
+  const outcomeLabelEn =
+    mostLikelyOutcome === 'DRAW'
+      ? 'Draw'
+      : mostLikelyOutcome === 'HOME_WIN'
+        ? `${match.homeTeamName} Win`
+        : `${match.awayTeamName} Win`;
+  const outcomeLabelAr =
+    mostLikelyOutcome === 'DRAW'
+      ? 'التعادل'
+      : mostLikelyOutcome === 'HOME_WIN'
+        ? `فوز ${match.homeTeamName}`
+        : `فوز ${match.awayTeamName}`;
+
   const explanationEn =
     dataQuality === 'insufficient'
-      ? `Insufficient historical sample for one or both teams (${homeProfile.last20.matchesCount} vs ${awayProfile.last20.matchesCount} prior matches); heavy Bayesian shrinkage applied toward league baseline.`
-      : `${match.homeTeamName} (Elo ${homeProfile.eloRating}, L5 PPG ${homeProfile.last5.pointsPerGame}) hosts ${match.awayTeamName} (Elo ${awayProfile.eloRating}, L5 PPG ${awayProfile.last5.pointsPerGame}). Dixon-Coles intensity estimates ${roundTo(lambdaHome, 2)} vs ${roundTo(lambdaAway, 2)} expected goals with ${Math.round(btts * 100)}% BTTS probability.`;
+      ? `Insufficient historical sample for one or both teams (${homeProfile.last20.matchesCount} vs ${awayProfile.last20.matchesCount} prior matches); shrinkage toward league baseline applied. Highest calibrated probability: ${outcomeLabelEn} (${Math.round(mostLikelyProb * 100)}%) — not a guarantee.`
+      : `${match.homeTeamName} (Elo ${homeProfile.eloRating}, L5 PPG ${homeProfile.last5.pointsPerGame}) vs ${match.awayTeamName} (Elo ${awayProfile.eloRating}, L5 PPG ${awayProfile.last5.pointsPerGame}). Most likely outcome: ${outcomeLabelEn} (${Math.round(mostLikelyProb * 100)}%). Expected goals ${roundTo(lambdaHome, 2)}–${roundTo(lambdaAway, 2)}; calibrated probabilities are estimates, not guarantees.`;
 
   const explanationAr =
     dataQuality === 'insufficient'
-      ? `البيانات التاريخية غير كافية لأحد الفريقين أو كليهما (${homeProfile.last20.matchesCount} مقابل ${awayProfile.last20.matchesCount} مباراة سابقة)؛ تم تطبيق انكماش بايزي نحو متوسط الدوري مع تحذير انخفاض اليقين.`
-      : `يستضيف ${match.homeTeamName} (تصنيف إيلو ${homeProfile.eloRating}، معدل نقاط آخر 5: ${homeProfile.last5.pointsPerGame}) فريق ${match.awayTeamName} (تصنيف إيلو ${awayProfile.eloRating}، معدل نقاط آخر 5: ${awayProfile.last5.pointsPerGame}). يقدّر نموذج ديكسون-كولز الأهداف المتوقعة بـ ${roundTo(lambdaHome, 2)} مقابل ${roundTo(lambdaAway, 2)} مع احتمالية تسجيل الفريقين ${Math.round(btts * 100)}%.`;
+      ? `البيانات التاريخية غير كافية لأحد الفريقين أو كليهما (${homeProfile.last20.matchesCount} مقابل ${awayProfile.last20.matchesCount} مباراة سابقة)؛ تم تطبيق انكماش بايزي نحو متوسط الدوري. الاحتمال الأعلى: ${outcomeLabelAr} (${Math.round(mostLikelyProb * 100)}%) — تقدير إحصائي وليس ضماناً.`
+      : `يستضيف ${match.homeTeamName} (إيلو ${homeProfile.eloRating}، نقاط آخر 5: ${homeProfile.last5.pointsPerGame}) فريق ${match.awayTeamName} (إيلو ${awayProfile.eloRating}، نقاط آخر 5: ${awayProfile.last5.pointsPerGame}). النتيجة الأرجح: ${outcomeLabelAr} (${Math.round(mostLikelyProb * 100)}%). الأهداف المتوقعة ${roundTo(lambdaHome, 2)} مقابل ${roundTo(lambdaAway, 2)} — احتمالات معايرة وليست نتائج مضمونة.`;
 
   return {
     matchId: match.id,
@@ -469,10 +698,13 @@ export function predictMatch(
     awayTeamName: match.awayTeamName,
     kickoffIso: match.kickoffIso,
     predictedAt: new Date().toISOString(),
-    modelVersion: params.version,
+    modelVersion: activeModelVersion,
+    fixtureStatus: fromLegacyMatchStatus(match.status, match.authoritativeStatus),
     homeWinProb,
     drawProb,
     awayWinProb,
+    mostLikelyOutcome,
+    mostLikelyProb,
     expectedHomeGoals: roundTo(lambdaHome, 2),
     expectedAwayGoals: roundTo(lambdaAway, 2),
     topScorelines,
@@ -480,9 +712,9 @@ export function predictMatch(
     over25Prob: roundTo(over25, 4),
     over35Prob: roundTo(over35, 4),
     bttsProb: roundTo(btts, 4),
-    firstHalfHomeProb,
-    firstHalfDrawProb,
-    firstHalfAwayProb,
+    firstHalfHomeProb: fhTriple.homeWinProb,
+    firstHalfDrawProb: fhTriple.drawProb,
+    firstHalfAwayProb: fhTriple.awayWinProb,
     entropyUncertainty,
     confidenceLevel,
     dataQuality,
@@ -532,9 +764,7 @@ export function computeLiveInPlayEstimate(
       else pA += p;
     }
   }
-  const homeWinProb = roundTo(pH / (mass || 1), 4);
-  const drawProb = roundTo(pD / (mass || 1), 4);
-  const awayWinProb = roundTo(Math.max(0, 1 - homeWinProb - drawProb), 4);
+  const { homeWinProb, drawProb, awayWinProb } = normalizeProbabilityTriple(pH, pD, pA);
 
   return {
     homeWinProb,

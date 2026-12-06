@@ -32,6 +32,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,10 +65,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.footballintelligence.app.data.repository.toEngineMatch
+import com.footballintelligence.app.engine.CanonicalFixtureStatus
+import com.footballintelligence.app.engine.MostLikelyOutcome
 import com.footballintelligence.app.engine.PredictionOutput
 import com.footballintelligence.app.engine.StatisticalEngine
 import com.footballintelligence.app.ui.FootballUiState
 import com.footballintelligence.app.ui.FootballViewModel
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -106,11 +113,31 @@ private fun formatLeagueLabel(leagueId: String, isArabic: Boolean): String = whe
     else -> leagueId
 }
 
+private fun formatLocalKickoff(epochMs: Long): String = runCatching {
+    Instant.ofEpochMilli(epochMs)
+        .atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("MMM dd · HH:mm", Locale.US))
+}.getOrDefault("—")
+
 @Composable
-private fun formatStatusLabel(status: String): String = when (status) {
-    "completed" -> stringResource(R.string.completed_matches)
-    "live" -> stringResource(R.string.live_matches)
-    else -> stringResource(R.string.upcoming_fixtures)
+private fun formatCanonicalStatusLabel(status: CanonicalFixtureStatus): String = when (status) {
+    CanonicalFixtureStatus.SCHEDULED -> stringResource(R.string.upcoming_fixtures)
+    CanonicalFixtureStatus.TIMED -> stringResource(R.string.timed_status)
+    CanonicalFixtureStatus.LIVE -> stringResource(R.string.live_matches)
+    CanonicalFixtureStatus.FINISHED -> stringResource(R.string.completed_matches)
+    CanonicalFixtureStatus.POSTPONED -> stringResource(R.string.postponed_status)
+    CanonicalFixtureStatus.CANCELLED -> stringResource(R.string.cancelled_status)
+    CanonicalFixtureStatus.ABANDONED -> stringResource(R.string.abandoned_status)
+    CanonicalFixtureStatus.UNKNOWN -> stringResource(R.string.unknown_status)
+}
+
+@Composable
+private fun formatMostLikelyLabel(outcome: MostLikelyOutcome, homeName: String, awayName: String, isArabic: Boolean): String {
+    return when (outcome) {
+        MostLikelyOutcome.DRAW -> if (isArabic) "تعادل (DRAW)" else "DRAW (X)"
+        MostLikelyOutcome.HOME_WIN -> if (isArabic) "فوز $homeName" else "$homeName Win"
+        MostLikelyOutcome.AWAY_WIN -> if (isArabic) "فوز $awayName" else "$awayName Win"
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -201,6 +228,9 @@ fun FootballIntelligenceApp(state: FootballUiState, vm: FootballViewModel) {
 @Composable
 private fun DashboardTab(state: FootballUiState, vm: FootballViewModel) {
     val isArabic = state.language == "ar"
+    val completedCount = remember(state.matches) {
+        state.matches.count { StatisticalEngine.isCompletedVerifiedFixture(it.toEngineMatch()) }
+    }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -216,37 +246,68 @@ private fun DashboardTab(state: FootballUiState, vm: FootballViewModel) {
                 )
                 KpiCard(
                     label = stringResource(R.string.matches_tracked),
-                    value = state.matches.size.toString(),
+                    value = completedCount.toString(),
                     modifier = Modifier.weight(1f)
                 )
             }
         }
         item {
-            Button(
-                onClick = { vm.syncNow() },
-                enabled = !state.isSyncing,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = Color(0xFF06281E),
-                    disabledContainerColor = Color(0xFF1E293B),
-                    disabledContentColor = Color(0xFFCBD5E1)
-                )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (state.isSyncing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = Color(0xFF10B981)
+                Button(
+                    onClick = { vm.syncNow() },
+                    enabled = !state.isSyncing,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = Color(0xFF06281E),
+                        disabledContainerColor = Color(0xFF1E293B),
+                        disabledContentColor = Color(0xFFCBD5E1)
                     )
-                    Spacer(Modifier.width(8.dp))
+                ) {
+                    if (state.isSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFF10B981)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = if (state.isSyncing) stringResource(R.string.syncing) else stringResource(R.string.sync_data),
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
                 Text(
-                    text = if (state.isSyncing) stringResource(R.string.syncing) else stringResource(R.string.sync_data),
-                    fontWeight = FontWeight.SemiBold
+                    text = "${state.championSummary.modelVersion}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF94A3B8)
                 )
             }
         }
-        items(state.predictions.take(10)) { pred ->
+        if (state.livePredictions.isNotEmpty()) {
+            item {
+                Text(
+                    text = stringResource(R.string.live_matches),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFEF4444)
+                )
+            }
+            items(state.livePredictions) { livePred ->
+                PredictionCard(livePred, isArabic)
+            }
+        }
+        item {
+            Text(
+                text = stringResource(R.string.upcoming_fixtures),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        items(state.predictions.take(12)) { pred ->
             PredictionCard(pred, isArabic)
         }
     }
@@ -255,36 +316,64 @@ private fun DashboardTab(state: FootballUiState, vm: FootballViewModel) {
 @Composable
 private fun MatchesTab(state: FootballUiState) {
     val isArabic = state.language == "ar"
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(state.matches.take(50)) { m ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Text("${m.homeTeamName} vs ${m.awayTeamName}", fontWeight = FontWeight.SemiBold)
-                        }
-                        Text(
-                            text = "${formatLeagueLabel(m.leagueId, isArabic)} · ${formatStatusLabel(m.status)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8)
-                        )
-                    }
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Column(horizontalAlignment = Alignment.End) {
+    var filter by remember { mutableStateOf("UPCOMING") }
+    val nowMs = System.currentTimeMillis()
+    val filtered = remember(state.matches, filter) {
+        when (filter) {
+            "LIVE" -> state.matches.filter { StatisticalEngine.isConfirmedLiveFixture(it.toEngineMatch(), nowMs) }
+            "FINISHED" -> state.matches.filter { StatisticalEngine.isCompletedVerifiedFixture(it.toEngineMatch()) }
+                .sortedByDescending { it.kickoffEpochMs }
+            "EXCEPTIONS" -> state.matches.filter {
+                val st = StatisticalEngine.validateFixtureStatus(it.toEngineMatch(), nowMs)
+                st == CanonicalFixtureStatus.POSTPONED ||
+                    st == CanonicalFixtureStatus.CANCELLED ||
+                    st == CanonicalFixtureStatus.ABANDONED ||
+                    st == CanonicalFixtureStatus.UNKNOWN
+            }
+            else -> state.matches.filter { StatisticalEngine.isUpcomingConfirmedFixture(it.toEngineMatch(), nowMs) }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = filter == "UPCOMING", onClick = { filter = "UPCOMING" }, label = { Text(stringResource(R.string.upcoming_fixtures), maxLines = 1) })
+            FilterChip(selected = filter == "LIVE", onClick = { filter = "LIVE" }, label = { Text(stringResource(R.string.live_matches), maxLines = 1) })
+            FilterChip(selected = filter == "FINISHED", onClick = { filter = "FINISHED" }, label = { Text(stringResource(R.string.completed_matches), maxLines = 1) })
+            FilterChip(selected = filter == "EXCEPTIONS", onClick = { filter = "EXCEPTIONS" }, label = { Text("!", maxLines = 1) })
+        }
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(filtered.take(60)) { m ->
+                val canonical = StatisticalEngine.validateFixtureStatus(m.toEngineMatch(), nowMs)
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text("${m.homeTeamName} vs ${m.awayTeamName}", fontWeight = FontWeight.SemiBold)
+                            }
                             Text(
-                                text = if (m.homeScore != null && m.awayScore != null) "${m.homeScore} - ${m.awayScore}" else "—",
-                                fontWeight = FontWeight.Bold
+                                text = "${formatLeagueLabel(m.leagueId, isArabic)} · ${formatCanonicalStatusLabel(canonical)} · ${formatLocalKickoff(m.kickoffEpochMs)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF94A3B8)
                             )
-                            if (m.homeHalfScore != null && m.awayHalfScore != null) {
+                        }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = "HT ${m.homeHalfScore}-${m.awayHalfScore}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF94A3B8)
+                                    text = if (m.homeScore != null && m.awayScore != null) "${m.homeScore} - ${m.awayScore}" else "—",
+                                    fontWeight = FontWeight.Bold
                                 )
+                                if (m.homeHalfScore != null && m.awayHalfScore != null) {
+                                    Text(
+                                        text = "HT ${m.homeHalfScore}-${m.awayHalfScore}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF94A3B8)
+                                    )
+                                }
                             }
                         }
                     }
@@ -349,7 +438,7 @@ private fun PredictionsTab(state: FootballUiState, vm: FootballViewModel) {
                             }
                         }
                         Button(onClick = { vm.savePrediction(active) }) {
-                            Text(stringResource(R.string.nav_predictions))
+                            Text(stringResource(R.string.tracker_section))
                         }
                     }
                 }
@@ -363,23 +452,99 @@ private fun PredictionsTab(state: FootballUiState, vm: FootballViewModel) {
 
 @Composable
 private fun AnalyticsTab(state: FootballUiState, vm: FootballViewModel) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(state.championSummary.modelVersion, fontWeight = FontWeight.Bold)
-                    Text("Evaluated: ${state.championSummary.matchesEvaluated} · Acc: ${(state.championSummary.accuracy * 100).roundToInt()}%")
-                    Text("Log Loss: ${state.championSummary.logLoss} · Brier: ${state.championSummary.brierScore}")
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    Text("${state.baselineSummary.modelVersion}: LogLoss ${state.baselineSummary.logLoss}")
+    val split = state.splitReport
+    val settled = remember(state.savedPredictions) {
+        state.savedPredictions.filter { it.outcomeStatus == "SETTLED" }
+    }
+    val settledHits = remember(settled) {
+        settled.count { it.isCorrect == true }
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(state.championSummary.modelVersion, fontWeight = FontWeight.Bold)
+                        if (split != null && split.testCount > 0) {
+                            Text(
+                                text = "Strict Split: Train ${split.trainCount} -> Val ${split.valCount} -> Holdout Test ${split.testCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF38BDF8)
+                            )
+                        }
+                        Text("Test Acc: ${(state.championSummary.accuracy * 100).roundToInt()}% · Macro F1: ${state.championSummary.macroF1}")
+                        Text("Log Loss: ${state.championSummary.logLoss} · Brier: ${state.championSummary.brierScore} · ECE: ${state.championSummary.calibrationError}")
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                        if (split != null && split.testCount > 0) {
+                            Text("Majority Baseline: Acc ${(split.majorityBaseline.accuracy * 100).roundToInt()}% · Loss ${split.majorityBaseline.logLoss}", style = MaterialTheme.typography.bodySmall)
+                            Text("Empirical Freq Baseline: Acc ${(split.historicalBaseline.accuracy * 100).roundToInt()}% · Loss ${split.historicalBaseline.logLoss}", style = MaterialTheme.typography.bodySmall)
+                            Text("Poisson Base: Acc ${(split.poissonBaseline.accuracy * 100).roundToInt()}% · Loss ${split.poissonBaseline.logLoss}", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            Text("${state.baselineSummary.modelVersion}: LogLoss ${state.baselineSummary.logLoss}")
+                        }
+                    }
                 }
             }
         }
-        Button(onClick = { vm.runChallengerEvaluation() }) {
-            Text(stringResource(R.string.run_challenger))
+        item {
+            val matrix = state.championSummary.confusionMatrix
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(R.string.confusion_matrix_title), fontWeight = FontWeight.Bold)
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Actual H -> [H:${matrix[0][0]}, D:${matrix[0][1]}, A:${matrix[0][2]}]", style = MaterialTheme.typography.bodySmall)
+                            Text("Actual D -> [H:${matrix[1][0]}, D:${matrix[1][1]}, A:${matrix[1][2]}]", style = MaterialTheme.typography.bodySmall)
+                            Text("Actual A -> [H:${matrix[2][0]}, D:${matrix[2][1]}, A:${matrix[2][2]}]", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
         }
-        state.challengerStatus?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall)
+        item {
+            Button(onClick = { vm.runChallengerEvaluation() }) {
+                Text(stringResource(R.string.run_challenger))
+            }
+            state.challengerStatus?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(R.string.tracker_section), fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Tracked: ${state.savedPredictions.size} · Settled: ${settled.size} · Hits: $settledHits",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF34D399)
+                    )
+                }
+            }
+        }
+        items(state.savedPredictions.take(15)) { rec ->
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${rec.homeTeamName} vs ${rec.awayTeamName}", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "${rec.mostLikelyOutcome} · 1/X/2: ${(rec.homeWinProb * 100).roundToInt()}/${(rec.drawProb * 100).roundToInt()}/${(rec.awayWinProb * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        val resultLine = if (rec.outcomeStatus == "SETTLED") {
+                            "Result ${rec.actualHomeScore}-${rec.actualAwayScore} (${rec.actualOutcome}) · Hit=${rec.isCorrect} · Loss=${rec.logLoss}"
+                        } else {
+                            "Status: ${rec.outcomeStatus} · Locked pre-kickoff"
+                        }
+                        Text(
+                            text = resultLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (rec.isCorrect == true) Color(0xFF34D399) else Color(0xFF94A3B8)
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -465,7 +630,7 @@ private fun KpiCard(label: String, value: String, modifier: Modifier = Modifier)
 }
 
 @Composable
-private fun ProbPill(label: String, value: String, highlight: Boolean = false, modifier: Modifier = Modifier) {
+private fun ProbCell(label: String, value: String, highlight: Boolean = false, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
@@ -488,7 +653,6 @@ private fun PredictionCard(pred: PredictionOutput, isArabic: Boolean = false) {
     val p1 = (pred.homeWinProb * 100).roundToInt()
     val px = (pred.drawProb * 100).roundToInt()
     val p2 = (pred.awayWinProb * 100).roundToInt()
-    val maxProb = max(p1, max(px, p2))
 
     val dc1X = ((pred.homeWinProb + pred.drawProb) * 100).roundToInt()
     val dcX2 = ((pred.awayWinProb + pred.drawProb) * 100).roundToInt()
@@ -499,8 +663,8 @@ private fun PredictionCard(pred: PredictionOutput, isArabic: Boolean = false) {
 
     val topScore = pred.topScorelines.firstOrNull()
     val qualityText = when (pred.dataQuality) {
-        "high" -> if (isArabic) "ثقة عالية" else "High sample"
-        "moderate" -> if (isArabic) "ثقة متوسطة" else "Moderate sample"
+        "high" -> if (isArabic) "بيانات عالية" else "High sample"
+        "moderate" -> if (isArabic) "بيانات متوسطة" else "Moderate sample"
         else -> if (isArabic) "عينة محدودة" else "Limited sample"
     }
     val qualityColor = when (pred.dataQuality) {
@@ -517,12 +681,12 @@ private fun PredictionCard(pred: PredictionOutput, isArabic: Boolean = false) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = formatLeagueLabel(pred.leagueId, isArabic),
+                    text = "${formatLeagueLabel(pred.leagueId, isArabic)} · ${formatCanonicalStatusLabel(pred.fixtureStatus)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF94A3B8)
+                    color = if (pred.fixtureStatus == CanonicalFixtureStatus.LIVE) Color(0xFFEF4444) else Color(0xFF94A3B8)
                 )
                 Text(
-                    text = qualityText,
+                    text = "$qualityText · ${pred.confidenceLabel.uppercase()}",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = qualityColor
@@ -532,16 +696,23 @@ private fun PredictionCard(pred: PredictionOutput, isArabic: Boolean = false) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "${pred.homeTeamName} vs ${pred.awayTeamName}",
+                        text = "${pred.homeTeamName} vs ${pred.awayTeamName} (${formatLocalKickoff(pred.kickoffEpochMs)})",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ProbPill("1 (Home)", "$p1%", highlight = p1 == maxProb, modifier = Modifier.weight(1f))
-                        ProbPill("X (Draw)", "$px%", highlight = px == maxProb, modifier = Modifier.weight(1f))
-                        ProbPill("2 (Away)", "$p2%", highlight = p2 == maxProb, modifier = Modifier.weight(1f))
+                        ProbCell("1 (Home)", "$p1%", highlight = pred.mostLikelyOutcome == MostLikelyOutcome.HOME_WIN, modifier = Modifier.weight(1f))
+                        ProbCell("X (Draw)", "$px%", highlight = pred.mostLikelyOutcome == MostLikelyOutcome.DRAW, modifier = Modifier.weight(1f))
+                        ProbCell("2 (Away)", "$p2%", highlight = pred.mostLikelyOutcome == MostLikelyOutcome.AWAY_WIN, modifier = Modifier.weight(1f))
                     }
+
+                    Text(
+                        text = "${stringResource(R.string.most_likely_label)}: ${formatMostLikelyLabel(pred.mostLikelyOutcome, pred.homeTeamName, pred.awayTeamName, isArabic)} (${(pred.mostLikelyProb * 100).roundToInt()}%) · ${pred.modelVersion}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF34D399)
+                    )
 
                     Text(
                         text = "xG ${pred.expectedHomeGoals} - ${pred.expectedAwayGoals} · BTTS ${(pred.bttsProb * 100).roundToInt()}% · O2.5 ${(pred.over25Prob * 100).roundToInt()}% · Elo ${pred.homeElo}/${pred.awayElo}",
@@ -582,6 +753,11 @@ private fun PredictionCard(pred: PredictionOutput, isArabic: Boolean = false) {
                     style = MaterialTheme.typography.labelSmall
                 )
             }
+            Text(
+                text = stringResource(R.string.disclaimer),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF64748B)
+            )
         }
     }
 }

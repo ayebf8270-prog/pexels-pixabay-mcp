@@ -1,4 +1,12 @@
-import type { FootballMatch, MatchStatus } from '../engine/types.ts';
+import { clubsMatch, normalizeClubKey } from '../engine/clubIdentity.ts';
+import {
+  mapFootballDataCanonicalStatus,
+  parseValidUtcIso,
+  toLegacyMatchStatus,
+} from '../engine/fixtureValidation.ts';
+import type { CanonicalFixtureStatus, FootballMatch, MatchStatus } from '../engine/types.ts';
+
+export { clubsMatch, normalizeClubKey };
 
 export const FOOTBALL_DATA_COMPETITION_CODES: Record<string, string> = {
   'eng.1': 'PL',
@@ -9,106 +17,8 @@ export const FOOTBALL_DATA_COMPETITION_CODES: Record<string, string> = {
   'uefa.champions': 'CL',
 };
 
-const CLUB_ALIASES: Record<string, string> = {
-  'man utd': 'manchester united',
-  'man united': 'manchester united',
-  'manchester utd': 'manchester united',
-  'man city': 'manchester city',
-  'spurs': 'tottenham hotspur',
-  'tottenham': 'tottenham hotspur',
-  'wolves': 'wolverhampton wanderers',
-  'wolverhampton': 'wolverhampton wanderers',
-  'newcastle': 'newcastle united',
-  'west ham': 'west ham united',
-  'brighton': 'brighton hove albion',
-  'brighton hove': 'brighton hove albion',
-  'nottingham': 'nottingham forest',
-  'nottm forest': 'nottingham forest',
-  'leeds': 'leeds united',
-  'leicester': 'leicester city',
-  'ipswich': 'ipswich town',
-  'bournemouth': 'afc bournemouth',
-  'inter': 'internazionale',
-  'inter milan': 'internazionale',
-  'internazionale milano': 'internazionale',
-  'ac milan': 'milan',
-  'as roma': 'roma',
-  'ss lazio': 'lazio',
-  'hellas verona': 'verona',
-  'bayern': 'bayern munich',
-  'bayern munchen': 'bayern munich',
-  'bayer leverkusen': 'bayer 04 leverkusen',
-  'leverkusen': 'bayer 04 leverkusen',
-  'borussia dortmund': 'dortmund',
-  'bvb': 'dortmund',
-  'rb leipzig': 'leipzig',
-  'eintracht frankfurt': 'frankfurt',
-  'werder bremen': 'bremen',
-  'borussia monchengladbach': 'monchengladbach',
-  'm gladbach': 'monchengladbach',
-  'mainz 05': 'mainz',
-  'st pauli': 'pauli',
-  'psg': 'paris saint germain',
-  'paris sg': 'paris saint germain',
-  'olympique lyonnais': 'lyon',
-  'olympique marseille': 'marseille',
-  'stade rennais': 'rennes',
-  'stade brestois': 'brest',
-  'atletico madrid': 'atletico de madrid',
-  'atleti': 'atletico de madrid',
-  'athletic bilbao': 'athletic club',
-  'athletic': 'athletic club',
-  'real betis': 'betis',
-  'real betis balompie': 'betis',
-  'celta vigo': 'celta de vigo',
-  'deportivo alaves': 'alaves',
-};
-
-export function normalizeClubKey(name: string): string {
-  const cleaned = name
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/['’.]/g, ' ')
-    .replace(/&/g, ' ')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\b(fc|cf|afc|sc|ac|as|ss|ud|sd|rc|rcd|cd|ca|sv|tsv|vfl|vfb|fsv|bsc|ogc|osc|aj|stade|olympique|real|sporting|club)\b/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (CLUB_ALIASES[cleaned]) {
-    return CLUB_ALIASES[cleaned];
-  }
-
-  const rawAlpha = name
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/['’.]/g, ' ')
-    .replace(/&/g, ' ')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  return CLUB_ALIASES[rawAlpha] ?? (cleaned || rawAlpha);
-}
-
-function clubsMatch(keyA: string, keyB: string): boolean {
-  if (keyA === keyB) return true;
-  if (keyA.length >= 4 && keyB.length >= 4) {
-    if (keyA.includes(keyB) || keyB.includes(keyA)) return true;
-  }
-  const tokensA = keyA.split(' ').filter((t) => t.length >= 4);
-  const tokensB = new Set(keyB.split(' ').filter((t) => t.length >= 4));
-  return tokensA.some((t) => tokensB.has(t));
-}
-
 export function mapFootballDataStatus(fdStatus?: string): MatchStatus {
-  const s = (fdStatus ?? '').toUpperCase();
-  if (s === 'IN_PLAY' || s === 'PAUSED' || s === 'LIVE') return 'live';
-  if (s === 'FINISHED' || s === 'AWARDED') return 'completed';
-  if (s === 'POSTPONED' || s === 'CANCELLED' || s === 'SUSPENDED') return 'postponed';
-  return 'scheduled';
+  return toLegacyMatchStatus(mapFootballDataCanonicalStatus(fdStatus, true));
 }
 
 export function parseFootballDataMatch(
@@ -118,37 +28,40 @@ export function parseFootballDataMatch(
 ): FootballMatch | null {
   if (!raw?.id || !raw?.homeTeam?.name || !raw?.awayTeam?.name) return null;
 
-  const status = mapFootballDataStatus(raw.status);
+  const ts = parseValidUtcIso(raw.utcDate);
+  const rawProviderStatus = typeof raw.status === 'string' ? raw.status : undefined;
+  const canonicalStatus: CanonicalFixtureStatus = mapFootballDataCanonicalStatus(
+    rawProviderStatus,
+    ts.valid,
+  );
+  const status = toLegacyMatchStatus(canonicalStatus);
+
   const fullHome = raw.score?.fullTime?.home;
   const fullAway = raw.score?.fullTime?.away;
   const halfHome = raw.score?.halfTime?.home;
   const halfAway = raw.score?.halfTime?.away;
 
+  const canCarryScore = canonicalStatus === 'FINISHED' || canonicalStatus === 'LIVE';
   const homeScore =
-    status !== 'scheduled' && status !== 'postponed' && typeof fullHome === 'number'
-      ? fullHome
-      : null;
+    canCarryScore && typeof fullHome === 'number' && Number.isFinite(fullHome) ? fullHome : null;
   const awayScore =
-    status !== 'scheduled' && status !== 'postponed' && typeof fullAway === 'number'
-      ? fullAway
-      : null;
+    canCarryScore && typeof fullAway === 'number' && Number.isFinite(fullAway) ? fullAway : null;
 
   const homeHalfScore =
-    status !== 'scheduled' && status !== 'postponed' && typeof halfHome === 'number'
-      ? halfHome
-      : null;
+    canCarryScore && typeof halfHome === 'number' && Number.isFinite(halfHome) ? halfHome : null;
   const awayHalfScore =
-    status !== 'scheduled' && status !== 'postponed' && typeof halfAway === 'number'
-      ? halfAway
-      : null;
+    canCarryScore && typeof halfAway === 'number' && Number.isFinite(halfAway) ? halfAway : null;
 
-  const kickoffIso = raw.utcDate ? new Date(raw.utcDate).toISOString() : nowIso;
+  const kickoffIso = ts.valid ? ts.utcIso : 'INVALID_DATE';
   const seasonYear = raw.season?.startDate
     ? String(raw.season.startDate).slice(0, 4)
-    : String(new Date(kickoffIso).getUTCFullYear());
+    : ts.valid
+      ? String(new Date(ts.epochMs).getUTCFullYear())
+      : String(new Date().getUTCFullYear());
 
   const validationStatus =
-    status === 'completed' && (homeScore === null || awayScore === null)
+    canonicalStatus === 'UNKNOWN' ||
+    (canonicalStatus === 'FINISHED' && (homeScore === null || awayScore === null))
       ? 'partial'
       : 'verified';
 
@@ -162,6 +75,8 @@ export function parseFootballDataMatch(
     season: seasonYear,
     kickoffIso,
     status,
+    authoritativeStatus: canonicalStatus,
+    rawProviderStatus,
     homeTeamId: `${leagueId}:fd-${String(raw.homeTeam.id ?? normalizeClubKey(raw.homeTeam.name))}`,
     homeTeamName: cleanDisplay(String(raw.homeTeam.name)),
     homeLogoUrl: raw.homeTeam.crest ? String(raw.homeTeam.crest) : undefined,
@@ -184,7 +99,7 @@ export function parseFootballDataMatch(
 }
 
 function getDayBucket(iso: string): number {
-  const ms = new Date(iso).getTime();
+  const ms = Date.parse(iso);
   return Number.isFinite(ms) ? Math.floor(ms / 86_400_000) : 0;
 }
 
@@ -193,7 +108,6 @@ export function mergeFootballDataIntoMatchMap(
   fdMatches: FootballMatch[],
   nowIso: string,
 ): { mergedExisting: number; addedNew: number; conflicts: number } {
-  // Index existing matches by league + normalized keys so we never duplicate ESPN fixtures
   const clubIdDirectory = new Map<string, string>();
   const existingByLeagueDay = new Map<
     string,
@@ -267,14 +181,25 @@ export function mergeFootballDataIntoMatchMap(
         existing.homeScore === fd.homeScore &&
         existing.awayScore === fd.awayScore;
 
-      const shouldUpgradeStatus =
-        existing.status !== 'completed' && fd.status === 'completed';
+      const fdTerminalOrLive =
+        fd.status === 'completed' ||
+        fd.status === 'live' ||
+        fd.status === 'postponed' ||
+        fd.status === 'cancelled' ||
+        fd.status === 'abandoned';
+      const shouldUpgradeStatus = existing.status !== 'completed' && fdTerminalOrLive;
 
       matchMap.set(existing.id, {
         ...existing,
         status: shouldUpgradeStatus ? fd.status : existing.status,
-        homeScore: shouldUpgradeStatus ? fd.homeScore : existing.homeScore,
-        awayScore: shouldUpgradeStatus ? fd.awayScore : existing.awayScore,
+        authoritativeStatus: shouldUpgradeStatus
+          ? fd.authoritativeStatus
+          : existing.authoritativeStatus,
+        rawProviderStatus: shouldUpgradeStatus
+          ? fd.rawProviderStatus
+          : existing.rawProviderStatus,
+        homeScore: shouldUpgradeStatus && fd.homeScore !== null ? fd.homeScore : existing.homeScore,
+        awayScore: shouldUpgradeStatus && fd.awayScore !== null ? fd.awayScore : existing.awayScore,
         homeHalfScore: existing.homeHalfScore ?? fd.homeHalfScore ?? null,
         awayHalfScore: existing.awayHalfScore ?? fd.awayHalfScore ?? null,
         homeLogoUrl: existing.homeLogoUrl ?? fd.homeLogoUrl,
@@ -292,7 +217,6 @@ export function mergeFootballDataIntoMatchMap(
       continue;
     }
 
-    // Unify team IDs with ESPN club IDs when already known in this league
     const unifiedHomeId = clubIdDirectory.get(`${fd.leagueId}::${hKey}`) ?? fd.homeTeamId;
     const unifiedAwayId = clubIdDirectory.get(`${fd.leagueId}::${aKey}`) ?? fd.awayTeamId;
     const newMatch: FootballMatch = {

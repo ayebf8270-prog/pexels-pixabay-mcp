@@ -41,8 +41,10 @@ import type {
   LeagueInfo,
   MatchPrediction,
   ModelVersionReport,
+  SplitMetadata,
   TeamAnalysisProfile,
   TeamStandingRow,
+  TrackerSummaryReport,
 } from './engine/types.ts';
 import { formatMatchDateTime, getTranslations } from './i18n/translations.ts';
 import {
@@ -71,7 +73,9 @@ interface OverviewPayload {
   predictions: MatchPrediction[];
   teamProfiles: TeamAnalysisProfile[];
   modelReports: ModelVersionReport[];
+  splitMetadata?: SplitMetadata;
   evaluationHistory: EvaluatedPredictionRecord[];
+  trackerReport?: TrackerSummaryReport;
   lastChallengerEvaluation: ChallengerEvaluationResult | null;
   lastCollectedAt: string;
 }
@@ -643,6 +647,8 @@ export default function App() {
                     lang={lang}
                     leagues={data.leagues}
                     modelReports={data.modelReports}
+                    splitMetadata={data.splitMetadata}
+                    trackerReport={data.trackerReport}
                     evaluationHistory={data.evaluationHistory}
                     lastChallengerEvaluation={data.lastChallengerEvaluation}
                     onRunChallengerEvaluation={handleRunChallenger}

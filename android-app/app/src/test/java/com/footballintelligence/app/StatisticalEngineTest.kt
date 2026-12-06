@@ -1,14 +1,20 @@
 package com.footballintelligence.app
 
+import com.footballintelligence.app.engine.CanonicalFixtureStatus
 import com.footballintelligence.app.engine.EngineMatch
 import com.footballintelligence.app.engine.ModelParameters
+import com.footballintelligence.app.engine.MostLikelyOutcome
 import com.footballintelligence.app.engine.StatisticalEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class StatisticalEngineTest {
+
+    private val nowMs = 1_796_569_200_000L // 2026-12-06T15:00:00Z
 
     private fun sampleMatches(): List<EngineMatch> {
         val teams = listOf("A", "B", "C", "D", "E")
@@ -34,7 +40,8 @@ class StatisticalEngineTest {
                             homeScore = hs,
                             awayScore = asVal,
                             sourceName = "UnitTest",
-                            validationStatus = "verified"
+                            validationStatus = "verified",
+                            authoritativeStatus = CanonicalFixtureStatus.FINISHED
                         )
                     )
                     idx++
@@ -45,12 +52,12 @@ class StatisticalEngineTest {
     }
 
     @Test
-    fun probabilitiesSumToOneAndRespectStrength() {
+    fun probabilitiesSumExactlyToOneAndRespectStrength() {
         val history = sampleMatches()
         val upcoming = EngineMatch(
             id = "u-1",
             leagueId = "eng.1",
-            kickoffEpochMs = 1_710_000_000_000L,
+            kickoffEpochMs = nowMs + 7_200_000L,
             status = "scheduled",
             homeTeamId = "A",
             homeTeamName = "Team A",
@@ -59,12 +66,40 @@ class StatisticalEngineTest {
             homeScore = null,
             awayScore = null,
             sourceName = "UnitTest",
-            validationStatus = "verified"
+            validationStatus = "verified",
+            authoritativeStatus = CanonicalFixtureStatus.SCHEDULED
         )
         val pred = StatisticalEngine.predictMatch(upcoming, history)
-        val sum = pred.homeWinProb + pred.drawProb + pred.awayWinProb
-        assertTrue(abs(sum - 1.0) < 0.002)
+        val sumBp = ((pred.homeWinProb + pred.drawProb + pred.awayWinProb) * 10_000.0).roundToInt()
+        assertEquals(10_000, sumBp)
         assertTrue(pred.homeWinProb > pred.awayWinProb)
+        assertEquals(MostLikelyOutcome.HOME_WIN, pred.mostLikelyOutcome)
+    }
+
+    @Test
+    fun deriveMostLikelyOutcomeSelectsDrawWhenHighest() {
+        val (outcome, prob) = StatisticalEngine.deriveMostLikelyOutcome(0.32, 0.37, 0.31)
+        assertEquals(MostLikelyOutcome.DRAW, outcome)
+        assertEquals(0.37, prob, 0.0001)
+    }
+
+    @Test
+    fun fixtureValidationExcludesFinishedLivePostponedCancelledAndStale() {
+        val finished = EngineMatch("f-1", "eng.1", nowMs - 7_200_000L, "completed", "A", "Arsenal", "B", "Chelsea", 2, 1, "T", "verified", CanonicalFixtureStatus.FINISHED)
+        val live = EngineMatch("l-1", "eng.1", nowMs - 1_800_000L, "live", "A", "Everton", "B", "Fulham", 1, 1, "T", "partial", CanonicalFixtureStatus.LIVE)
+        val postponed = EngineMatch("p-1", "eng.1", nowMs + 3_600_000L, "postponed", "A", "A", "B", "B", null, null, "T", "partial", CanonicalFixtureStatus.POSTPONED)
+        val cancelled = EngineMatch("c-1", "eng.1", nowMs + 3_600_000L, "cancelled", "A", "A", "B", "B", null, null, "T", "partial", CanonicalFixtureStatus.CANCELLED)
+        val staleScheduled = EngineMatch("s-1", "eng.1", nowMs - 2_400_000L, "scheduled", "A", "Arsenal", "B", "Chelsea", null, null, "T", "partial", CanonicalFixtureStatus.SCHEDULED)
+        val validUpcoming = EngineMatch("u-1", "eng.1", nowMs + 3_600_000L, "timed", "A", "Arsenal", "B", "Chelsea", null, null, "T", "partial", CanonicalFixtureStatus.TIMED)
+
+        assertFalse(StatisticalEngine.isUpcomingConfirmedFixture(finished, nowMs))
+        assertFalse(StatisticalEngine.isUpcomingConfirmedFixture(live, nowMs))
+        assertTrue(StatisticalEngine.isConfirmedLiveFixture(live, nowMs))
+        assertFalse(StatisticalEngine.isUpcomingConfirmedFixture(postponed, nowMs))
+        assertFalse(StatisticalEngine.isUpcomingConfirmedFixture(cancelled, nowMs))
+        assertFalse(StatisticalEngine.isUpcomingConfirmedFixture(staleScheduled, nowMs))
+        assertEquals(CanonicalFixtureStatus.UNKNOWN, StatisticalEngine.validateFixtureStatus(staleScheduled, nowMs))
+        assertTrue(StatisticalEngine.isUpcomingConfirmedFixture(validUpcoming, nowMs))
     }
 
     @Test
@@ -72,7 +107,7 @@ class StatisticalEngineTest {
         val upcoming = EngineMatch(
             id = "u-2",
             leagueId = "eng.1",
-            kickoffEpochMs = 1_710_000_000_000L,
+            kickoffEpochMs = nowMs + 7_200_000L,
             status = "scheduled",
             homeTeamId = "X",
             homeTeamName = "Team X",
@@ -81,25 +116,28 @@ class StatisticalEngineTest {
             homeScore = null,
             awayScore = null,
             sourceName = "UnitTest",
-            validationStatus = "partial"
+            validationStatus = "partial",
+            authoritativeStatus = CanonicalFixtureStatus.SCHEDULED
         )
         val pred = StatisticalEngine.predictMatch(upcoming, emptyList())
         assertEquals("insufficient", pred.dataQuality)
     }
 
     @Test
-    fun chronologicalBacktestProducesValidScores() {
+    fun holdoutSuiteEvaluatesBaselinesWithoutLeakage() {
         val history = sampleMatches()
-        val summary = StatisticalEngine.evaluateChronological(history, ModelParameters(), warmupCount = 8)
-        assertTrue(summary.matchesEvaluated > 10)
-        assertTrue(summary.logLoss > 0.0)
-        assertTrue(summary.brierScore >= 0.0)
+        val suite = StatisticalEngine.evaluateHoldoutSuite(history, ModelParameters())
+        assertTrue(suite.trainCount > 0)
+        assertTrue(suite.valCount > 0)
+        assertTrue(suite.testCount > 0)
+        assertTrue(suite.championModel.logLoss > 0.0)
+        assertEquals(suite.testCount, suite.championModel.confusionMatrix.flatten().sum())
     }
 
     @Test
     fun oddsEdgeCalculatorRemovesOverround() {
         val pred = StatisticalEngine.predictMatch(
-            EngineMatch("u-3", "eng.1", 1_710_000_000_000L, "scheduled", "A", "A", "E", "E", null, null, "T", "verified"),
+            EngineMatch("u-3", "eng.1", nowMs + 7_200_000L, "scheduled", "A", "A", "E", "E", null, null, "T", "verified", CanonicalFixtureStatus.SCHEDULED),
             sampleMatches()
         )
         val edge = StatisticalEngine.analyzeOddsEdge(pred, 1.90, 3.50, 4.10)
@@ -109,7 +147,12 @@ class StatisticalEngineTest {
     }
 
     @Test
-    fun crossSourceTeamNamesUnifyWithoutClubCollision() {
+    fun crossSourceTeamNamesAndAliasesUnifyWithoutClubCollision() {
+        assertTrue(StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey("Stade Rennais FC 1901"), StatisticalEngine.normalizeClubKey("Rennes")))
+        assertTrue(StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey("1. FSV Mainz 05"), StatisticalEngine.normalizeClubKey("Mainz")))
+        assertFalse(StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey("Real Madrid"), StatisticalEngine.normalizeClubKey("Atletico Madrid")))
+        assertFalse(StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey("Manchester United"), StatisticalEngine.normalizeClubKey("Manchester City")))
+
         val history = listOf(
             EngineMatch("fd-1", "eng.1", 1_700_000_000_000L, "completed", "eng.1:fd-66", "Manchester United FC", "eng.1:fd-62", "Everton FC", 3, 0, "FD", "verified"),
             EngineMatch("fd-2", "eng.1", 1_700_100_000_000L, "completed", "eng.1:fd-66", "Manchester United", "eng.1:fd-63", "Fulham FC", 2, 0, "FD", "verified"),
@@ -119,9 +162,9 @@ class StatisticalEngineTest {
             EngineMatch("fd-6", "eng.1", 1_700_500_000_000L, "completed", "eng.1:fd-65", "Manchester City FC", "eng.1:fd-64", "Arsenal FC", 0, 2, "FD", "verified")
         )
         val upcomingUnited = EngineMatch(
-            "espn-1", "eng.1", 1_705_000_000_000L, "scheduled",
+            "espn-1", "eng.1", nowMs + 7_200_000L, "scheduled",
             "eng.1:360", "Manchester United", "eng.1:382", "Manchester City",
-            null, null, "ESPN", "partial"
+            null, null, "ESPN", "partial", CanonicalFixtureStatus.SCHEDULED
         )
         val pred = StatisticalEngine.predictMatch(upcomingUnited, history)
         assertEquals("moderate", pred.dataQuality)

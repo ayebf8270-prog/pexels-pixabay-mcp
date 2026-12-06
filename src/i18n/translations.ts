@@ -25,8 +25,15 @@ export interface TranslationBundle {
   completedMatchesTitle: string;
   statusLive: string;
   statusScheduled: string;
+  statusTimed: string;
   statusCompleted: string;
   statusPostponed: string;
+  statusCancelled: string;
+  statusAbandoned: string;
+  statusUnknown: string;
+  statusExceptionsFilter: string;
+  mostLikelyLabel: string;
+  drawOutcomeBadge: string;
   homeWin: string;
   draw: string;
   awayWin: string;
@@ -153,6 +160,19 @@ export interface TranslationBundle {
   doubleChanceTitle: string;
   drawNoBetTitle: string;
   selectiveQualifiedBadge: string;
+  splitBannerTitle: string;
+  macroF1Label: string;
+  confusionMatrixTitle: string;
+  confRangePerfTitle: string;
+  periodPerfTitle: string;
+  teamPerfTitle: string;
+  diagnosticsTitle: string;
+  trackerTitle: string;
+  trackerSubtitle: string;
+  trackerPending: string;
+  trackerSettled: string;
+  trackerVoid: string;
+  predTimestampCol: string;
 }
 
 const EN: TranslationBundle = {
@@ -180,8 +200,15 @@ const EN: TranslationBundle = {
   completedMatchesTitle: 'Completed Matches',
   statusLive: 'Live',
   statusScheduled: 'Scheduled',
-  statusCompleted: 'Full Time',
+  statusTimed: 'Timed',
+  statusCompleted: 'Finished',
   statusPostponed: 'Postponed',
+  statusCancelled: 'Cancelled',
+  statusAbandoned: 'Abandoned',
+  statusUnknown: 'Unknown',
+  statusExceptionsFilter: 'Postponed / Cancelled',
+  mostLikelyLabel: 'Most Likely Outcome',
+  drawOutcomeBadge: 'DRAW',
   homeWin: 'Home Win',
   draw: 'Draw',
   awayWin: 'Away Win',
@@ -308,6 +335,19 @@ const EN: TranslationBundle = {
   doubleChanceTitle: 'Double Chance (1X / X2 / 12)',
   drawNoBetTitle: 'Draw No Bet (DNB)',
   selectiveQualifiedBadge: 'Selective High-Confidence (>=55%)',
+  splitBannerTitle: 'Strict Chronological Split (Zero Future Leakage)',
+  macroF1Label: 'Macro F1',
+  confusionMatrixTitle: '3x3 Confusion Matrix (Actual rows x Predicted cols)',
+  confRangePerfTitle: 'Confidence Range Calibration Audit',
+  periodPerfTitle: 'Performance by Time Period',
+  teamPerfTitle: 'Performance by Club (>= 4 Holdout Matches)',
+  diagnosticsTitle: 'Model Error & Overconfidence Diagnostics',
+  trackerTitle: 'Immutable Pre-Kickoff Prediction Accuracy Tracker',
+  trackerSubtitle: 'Saved strictly before kickoff and settled automatically after final whistle. Original pre-match probabilities are never overwritten.',
+  trackerPending: 'Pending',
+  trackerSettled: 'Settled',
+  trackerVoid: 'Void',
+  predTimestampCol: 'Predicted At',
 };
 
 const AR: TranslationBundle = {
@@ -335,8 +375,15 @@ const AR: TranslationBundle = {
   completedMatchesTitle: 'المباريات المنتهية',
   statusLive: 'مباشر',
   statusScheduled: 'مجدولة',
-  statusCompleted: 'انتهت',
+  statusTimed: 'محددة الوقت',
+  statusCompleted: 'منتهية',
   statusPostponed: 'مؤجلة',
+  statusCancelled: 'ملغاة',
+  statusAbandoned: 'متوقفة',
+  statusUnknown: 'غير مؤكدة',
+  statusExceptionsFilter: 'مؤجلة / ملغاة',
+  mostLikelyLabel: 'النتيجة الأرجح',
+  drawOutcomeBadge: 'تعادل (DRAW)',
   homeWin: 'فوز المضيف',
   draw: 'تعادل',
   awayWin: 'فوز الضيف',
@@ -463,6 +510,19 @@ const AR: TranslationBundle = {
   doubleChanceTitle: 'الفرصة المزدوجة (1X / X2 / 12)',
   drawNoBetTitle: 'تعادل لا رهان (DNB)',
   selectiveQualifiedBadge: 'مرشح انتقائي عالي الثقة (>=55%)',
+  splitBannerTitle: 'التقسيم الزمني الصارم (تدريب ثم تحقق ثم اختبار معزول)',
+  macroF1Label: 'معيار Macro F1',
+  confusionMatrixTitle: 'مصفوفة الالتباس 3×3 (الصفوف: الفعلي، الأعمدة: المتوقع)',
+  confRangePerfTitle: 'تدقيق المعايرة حسب نطاق الثقة',
+  periodPerfTitle: 'الأداء حسب الفترة الزمنية',
+  teamPerfTitle: 'الأداء حسب النادي (4 مباريات اختبار فأكثر)',
+  diagnosticsTitle: 'تشخيص أخطاء النموذج ونقاط الضعف',
+  trackerTitle: 'متتبع دقة التوقعات غير القابل للتعديل',
+  trackerSubtitle: 'يُحفظ التوقع قبل الانطلاق حصراً ويُسوّى آلياً بعد نهاية المباراة دون أي تعديل على التوقع الأصلي.',
+  trackerPending: 'قيد الانتظار',
+  trackerSettled: 'مسوّاة',
+  trackerVoid: 'ملغاة',
+  predTimestampCol: 'وقت التوقع',
 };
 
 export function getTranslations(lang: Language): TranslationBundle {

@@ -4,9 +4,12 @@ import {
   analyzeMarketOddsEdge,
   computeLiveInPlayEstimate,
   DEFAULT_CHAMPION_PARAMS,
+  deriveMostLikelyOutcome,
   dixonColesTau,
+  normalizeProbabilityTriple,
   predictMatch,
 } from './statistics.ts';
+import { clubsMatch, normalizeClubKey } from './clubIdentity.ts';
 import {
   computeBrierScore,
   computeLogLoss,
@@ -67,7 +70,7 @@ function buildSampleSeason(): FootballMatch[] {
   return matches;
 }
 
-test('predictMatch produces mathematically consistent probabilities summing to 1', () => {
+test('predictMatch produces mathematically consistent probabilities summing to exactly 1.0000', () => {
   const history = buildSampleSeason();
   const upcoming: FootballMatch = {
     ...makeCompletedMatch('upcoming-1', 200, 'A', 'F', 0, 0),
@@ -77,12 +80,49 @@ test('predictMatch produces mathematically consistent probabilities summing to 1
   };
 
   const pred = predictMatch(upcoming, history, DEFAULT_CHAMPION_PARAMS);
-  const sum = pred.homeWinProb + pred.drawProb + pred.awayWinProb;
-  assert.ok(Math.abs(sum - 1) < 0.002, `Expected probability sum ~1, got ${sum}`);
+  const sum = Math.round((pred.homeWinProb + pred.drawProb + pred.awayWinProb) * 10000);
+  assert.equal(sum, 10000, `Expected exact probability sum 10000 bp, got ${sum}`);
   assert.ok(pred.homeWinProb > pred.awayWinProb, 'Stronger home team A should outrank F');
   assert.ok(pred.firstHalfHomeProb + pred.firstHalfDrawProb + pred.firstHalfAwayProb <= 1.002);
   assert.ok(pred.over15Prob >= pred.over25Prob && pred.over25Prob >= pred.over35Prob);
   assert.equal(pred.topScorelines.length, 6);
+  assert.equal(pred.mostLikelyOutcome, 'HOME_WIN');
+});
+
+test('normalizeProbabilityTriple always sums exactly to 10000 basis points', () => {
+  const n1 = normalizeProbabilityTriple(0.33333, 0.33333, 0.33333);
+  assert.equal(Math.round((n1.homeWinProb + n1.drawProb + n1.awayWinProb) * 10000), 10000);
+  const n2 = normalizeProbabilityTriple(-0.1, 0.4, 0.6);
+  assert.equal(Math.round((n2.homeWinProb + n2.drawProb + n2.awayWinProb) * 10000), 10000);
+});
+
+test('deriveMostLikelyOutcome selects DRAW explicitly when draw probability is highest', () => {
+  const res = deriveMostLikelyOutcome(0.31, 0.38, 0.31);
+  assert.equal(res.mostLikelyOutcome, 'DRAW');
+  assert.equal(res.outcomeCode, 'D');
+  assert.equal(res.mostLikelyProb, 0.38);
+});
+
+test('clubIdentity resolves cross-source club aliases cleanly without city collisions', () => {
+  assert.equal(clubsMatch(normalizeClubKey('Stade Rennais FC 1901'), normalizeClubKey('Rennes')), true);
+  assert.equal(clubsMatch(normalizeClubKey('1. FSV Mainz 05'), normalizeClubKey('Mainz')), true);
+  assert.equal(clubsMatch(normalizeClubKey('Real Madrid'), normalizeClubKey('Atletico Madrid')), false);
+  assert.equal(clubsMatch(normalizeClubKey('Manchester United'), normalizeClubKey('Manchester City')), false);
+});
+
+test('predictMatch enforces pre-kickoff anti-leakage barrier against future completed matches', () => {
+  const pastMatch = makeCompletedMatch('past-1', 1, 'A', 'B', 1, 0);
+  const target: FootballMatch = {
+    ...makeCompletedMatch('target', 10, 'A', 'B', 0, 0),
+    status: 'scheduled',
+    homeScore: null,
+    awayScore: null,
+  };
+  const futureMatch = makeCompletedMatch('future-leak', 20, 'A', 'B', 8, 0);
+  const predClean = predictMatch(target, [pastMatch]);
+  const predWithFuture = predictMatch(target, [pastMatch, futureMatch]);
+  assert.equal(predWithFuture.homeWinProb, predClean.homeWinProb);
+  assert.equal(predWithFuture.expectedHomeGoals, predClean.expectedHomeGoals);
 });
 
 test('predictMatch explicitly reports insufficient_data when teams have fewer than 3 matches', () => {
@@ -163,7 +203,7 @@ test('live in-play estimate reacts to observed score and red cards', () => {
   assert.ok(liveEst.homeWinProb > 0.9);
 });
 
-test('challenger evaluation compares candidate models safely', () => {
+test('challenger evaluation compares candidate models safely on Validation and Holdout', () => {
   const history = buildSampleSeason();
   const res = runCandidateChallengerSearch(history, DEFAULT_CHAMPION_PARAMS);
   assert.ok(res.evaluation.evaluatedMatches > 0);

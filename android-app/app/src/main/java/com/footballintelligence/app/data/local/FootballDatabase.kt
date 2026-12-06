@@ -31,7 +31,9 @@ data class MatchEntity(
     val sourceName: String,
     val collectedAtIso: String,
     val updatedAtIso: String,
-    val validationStatus: String
+    val validationStatus: String,
+    val authoritativeStatus: String = "UNKNOWN",
+    val statusReason: String? = null
 )
 
 @Entity(tableName = "standings")
@@ -59,11 +61,21 @@ data class SavedPredictionEntity(
     val homeWinProb: Double,
     val drawProb: Double,
     val awayWinProb: Double,
+    val mostLikelyOutcome: String = "HOME_WIN",
     val expectedHomeGoals: Double,
     val expectedAwayGoals: Double,
+    val over25Prob: Double = 0.0,
+    val bttsProb: Double = 0.0,
     val savedAtEpochMs: Long,
     val evaluated: Boolean = false,
-    val actualOutcome: String? = null
+    val outcomeStatus: String = "PENDING", // "PENDING", "SETTLED", "VOID"
+    val actualOutcome: String? = null,
+    val actualHomeScore: Int? = null,
+    val actualAwayScore: Int? = null,
+    val isCorrect: Boolean? = null,
+    val logLoss: Double? = null,
+    val brierScore: Double? = null,
+    val settledAtEpochMs: Long? = null
 )
 
 @Entity(tableName = "notifications")
@@ -93,11 +105,33 @@ interface FootballDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertStandings(rows: List<StandingEntity>)
 
-    @Query("SELECT * FROM saved_predictions ORDER BY savedAtEpochMs DESC")
+    @Query("SELECT * FROM saved_predictions ORDER BY kickoffEpochMs DESC")
     fun observeSavedPredictions(): Flow<List<SavedPredictionEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertPrediction(pred: SavedPredictionEntity)
+    @Query("SELECT * FROM saved_predictions")
+    suspend fun getSavedPredictionsSnapshot(): List<SavedPredictionEntity>
+
+    /** Enforces immutable pre-kickoff prediction persistence: ignores conflicts on existing matchId. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPredictionIfAbsent(pred: SavedPredictionEntity): Long
+
+    @Query(
+        "UPDATE saved_predictions SET evaluated = :evaluated, outcomeStatus = :outcomeStatus, actualOutcome = :actualOutcome, " +
+            "actualHomeScore = :actualHomeScore, actualAwayScore = :actualAwayScore, isCorrect = :isCorrect, " +
+            "logLoss = :logLoss, brierScore = :brierScore, settledAtEpochMs = :settledAtEpochMs WHERE matchId = :matchId"
+    )
+    suspend fun settlePrediction(
+        matchId: String,
+        evaluated: Boolean,
+        outcomeStatus: String,
+        actualOutcome: String?,
+        actualHomeScore: Int?,
+        actualAwayScore: Int?,
+        isCorrect: Boolean?,
+        logLoss: Double?,
+        brierScore: Double?,
+        settledAtEpochMs: Long
+    )
 
     @Query("SELECT * FROM notifications ORDER BY createdAtEpochMs DESC LIMIT 50")
     fun observeNotifications(): Flow<List<AppNotificationEntity>>
@@ -113,7 +147,7 @@ interface FootballDao {
         SavedPredictionEntity::class,
         AppNotificationEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class FootballDatabase : RoomDatabase() {

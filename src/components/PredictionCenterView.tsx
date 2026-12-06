@@ -154,6 +154,12 @@ export const PredictionCenterView: React.FC<PredictionCenterViewProps> = ({
         <div className="max-h-[640px] overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
           {predictions.slice(0, 40).map((p) => {
             const active = p.matchId === activePrediction.matchId;
+            const likelyText =
+              p.mostLikelyOutcome === 'DRAW'
+                ? t.drawOutcomeBadge
+                : p.mostLikelyOutcome === 'HOME_WIN'
+                  ? p.homeTeamName
+                  : p.awayTeamName;
             return (
               <button
                 key={p.matchId}
@@ -165,15 +171,23 @@ export const PredictionCenterView: React.FC<PredictionCenterViewProps> = ({
                     : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                 }`}
               >
-                <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
-                  {getLeagueName(p.leagueId)} · {formatMatchDateTime(p.kickoffIso, lang)}
+                <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular flex items-center justify-between gap-2">
+                  <span>
+                    {getLeagueName(p.leagueId)} · {formatMatchDateTime(p.kickoffIso, lang)}
+                  </span>
+                  <span>{p.fixtureStatus ?? 'SCHEDULED'}</span>
                 </div>
                 <div className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
                   {p.homeTeamName} vs {p.awayTeamName}
                 </div>
-                <div className="mt-1 text-xs font-mono-tabular text-slate-600 dark:text-slate-300">
-                  {(p.homeWinProb * 100).toFixed(0)}% / {(p.drawProb * 100).toFixed(0)}% /{' '}
-                  {(p.awayWinProb * 100).toFixed(0)}%
+                <div className="mt-1 text-xs font-mono-tabular text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
+                  <span dir="ltr">
+                    {(p.homeWinProb * 100).toFixed(0)}% / {(p.drawProb * 100).toFixed(0)}% /{' '}
+                    {(p.awayWinProb * 100).toFixed(0)}%
+                  </span>
+                  <span className="text-emerald-600 dark:text-emerald-400 font-sans font-medium truncate">
+                    {likelyText}
+                  </span>
                 </div>
               </button>
             );
@@ -194,6 +208,10 @@ export const PredictionCenterView: React.FC<PredictionCenterViewProps> = ({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
+                  {activePrediction.fixtureStatus ?? 'SCHEDULED'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span dir="ltr" className="font-mono-tabular">
                   {t.modelVersion}: {activePrediction.modelVersion}
                 </span>
               </div>
@@ -261,6 +279,26 @@ export const PredictionCenterView: React.FC<PredictionCenterViewProps> = ({
               <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
                 xG {activePrediction.expectedAwayGoals.toFixed(2)} · Elo {activePrediction.awayElo}
               </div>
+            </div>
+          </div>
+
+          {/* Most Likely Outcome Callout */}
+          <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">{t.mostLikelyLabel}: </span>
+              <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                {activePrediction.mostLikelyOutcome === 'DRAW'
+                  ? t.drawOutcomeBadge
+                  : activePrediction.mostLikelyOutcome === 'HOME_WIN'
+                    ? activePrediction.homeTeamName
+                    : activePrediction.awayTeamName}
+              </span>{' '}
+              <span className="font-mono-tabular text-slate-700 dark:text-slate-200">
+                ({(activePrediction.mostLikelyProb * 100).toFixed(1)}%)
+              </span>
+            </div>
+            <div className="text-slate-500 dark:text-slate-400 font-mono-tabular">
+              {t.dataQuality}: {qualityLabel} · {t.confidenceLabel}: {confidenceText}
             </div>
           </div>
 

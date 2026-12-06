@@ -33,10 +33,10 @@ class MatchSyncWorker(
         val syncRes = repo.syncFromSources(prefs.getFootballDataApiKey())
         if (syncRes.isFailure) return Result.retry()
 
-        val matches = dao.getAllMatchesSnapshot().map { it.toEngineMatch() }
-        val completed = matches.filter { it.status == "completed" }
-        val upcoming = matches.filter { it.status == "scheduled" }
         val nowMs = System.currentTimeMillis()
+        val matches = dao.getAllMatchesSnapshot().map { it.toEngineMatch() }
+        val completed = matches.filter { StatisticalEngine.isCompletedVerifiedFixture(it) }
+        val upcoming = matches.filter { StatisticalEngine.isUpcomingConfirmedFixture(it, nowMs) }
         val leadMs = prefs.getNotifyMinutesBefore() * 60_000L
         val lang = prefs.getLanguage()
         val params = ModelParameters(
