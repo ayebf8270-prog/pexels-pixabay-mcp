@@ -226,16 +226,16 @@ class FootballRepository(
 
         val resolvedHomeId = resolveCanonicalTeamId(
             leagueId,
-            fd.homeTeam.id,
-            fd.homeTeam.shortName,
-            fd.homeTeam.name,
+            fd.homeTeam?.id,
+            fd.homeTeam?.shortName,
+            fd.homeTeam?.name,
             canonicalTeamLookup
         )
         val resolvedAwayId = resolveCanonicalTeamId(
             leagueId,
-            fd.awayTeam.id,
-            fd.awayTeam.shortName,
-            fd.awayTeam.name,
+            fd.awayTeam?.id,
+            fd.awayTeam?.shortName,
+            fd.awayTeam?.name,
             canonicalTeamLookup
         )
 
