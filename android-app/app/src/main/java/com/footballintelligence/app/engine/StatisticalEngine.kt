@@ -1,6 +1,8 @@
 package com.footballintelligence.app.engine
 
+import java.text.Normalizer
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -121,12 +123,103 @@ data class SplitEvaluationReport(
     val championModel: EvaluationSummary
 )
 
+/**
+ * High-speed O(1)-lookup team and league history index for chronological prediction & holdout backtesting.
+ * Keeps numerical predictions identical to linear scans without O(N^2) allocations.
+ */
+private class TeamHistoryIndex {
+    private val leagueGoals = HashMap<String, Pair<Int, Int>>() // leagueId -> (matchCount, totalGoals)
+    private var globalMatches = 0
+    private var globalGoals = 0
+
+    // bucketKey ("leagueId:normClub") -> list of completed matches involving that club
+    private val byLeagueClub = HashMap<String, MutableList<EngineMatch>>()
+    // idKey ("leagueId:teamId") -> list of completed matches involving that teamId
+    private val byTeamId = HashMap<String, MutableList<EngineMatch>>()
+    // leagueId -> set of normalized club keys seen in that league (typically <= 24 clubs)
+    private val leagueClubKeys = HashMap<String, MutableSet<String>>()
+
+    fun addCompletedMatch(m: EngineMatch) {
+        val goals = (m.homeScore ?: 0) + (m.awayScore ?: 0)
+        val prev = leagueGoals[m.leagueId]
+        leagueGoals[m.leagueId] = if (prev == null) 1 to goals else (prev.first + 1) to (prev.second + goals)
+        globalMatches++
+        globalGoals += goals
+
+        val hNorm = StatisticalEngine.normalizeClubKey(m.homeTeamName)
+        val aNorm = StatisticalEngine.normalizeClubKey(m.awayTeamName)
+
+        if (hNorm.isNotBlank()) {
+            leagueClubKeys.getOrPut(m.leagueId) { HashSet() }.add(hNorm)
+            byLeagueClub.getOrPut("${m.leagueId}:$hNorm") { ArrayList() }.add(m)
+        }
+        if (aNorm.isNotBlank()) {
+            leagueClubKeys.getOrPut(m.leagueId) { HashSet() }.add(aNorm)
+            if (aNorm != hNorm) {
+                byLeagueClub.getOrPut("${m.leagueId}:$aNorm") { ArrayList() }.add(m)
+            }
+        }
+        byTeamId.getOrPut(m.homeTeamId) { ArrayList() }.add(m)
+        if (m.awayTeamId != m.homeTeamId) {
+            byTeamId.getOrPut(m.awayTeamId) { ArrayList() }.add(m)
+        }
+    }
+
+    fun baseGoalRate(leagueId: String): Double {
+        val lg = leagueGoals[leagueId]
+        val (count, total) = if (lg != null && lg.first > 0) lg else (globalMatches to globalGoals)
+        if (count <= 0) return 1.32
+        val raw = total.toDouble() / (count * 2.0)
+        return max(0.95, min(2.0, raw))
+    }
+
+    fun collectTeamMatches(leagueId: String, teamId: String, teamName: String, beforeKickoffMs: Long): List<EngineMatch> {
+        val targetNorm = StatisticalEngine.normalizeClubKey(teamName)
+        val seenIds = HashSet<String>(32)
+        val out = ArrayList<EngineMatch>(32)
+
+        fun appendList(list: List<EngineMatch>?) {
+            if (list == null) return
+            for (idx in list.indices) {
+                val m = list[idx]
+                if (m.kickoffEpochMs < beforeKickoffMs && seenIds.add(m.id)) {
+                    out.add(m)
+                }
+            }
+        }
+
+        appendList(byTeamId[teamId])
+        if (targetNorm.isNotBlank()) {
+            appendList(byLeagueClub["$leagueId:$targetNorm"])
+            val keys = leagueClubKeys[leagueId]
+            if (keys != null) {
+                for (k in keys) {
+                    if (k != targetNorm && StatisticalEngine.clubsMatch(k, targetNorm)) {
+                        appendList(byLeagueClub["$leagueId:$k"])
+                    }
+                }
+            }
+        }
+        return out
+    }
+}
+
 object StatisticalEngine {
 
     const val SCHEDULED_STALE_GRACE_MS = 15 * 60 * 1000L
     const val LIVE_STALE_MAX_MS = 4 * 60 * 60 * 1000L
 
     private val VALID_LEAGUES = setOf("eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.champions")
+
+    private val REGEX_DIACRITICS = Regex("[\\u0300-\\u036f]")
+    private val REGEX_PUNCT = Regex("['’./-]")
+    private val REGEX_NON_ALNUM = Regex("[^a-z0-9\\s]")
+    private val REGEX_MULTI_SPACE = Regex("\\s+")
+    private val REGEX_CLUB_SUFFIXES = Regex(
+        "\\b(fc|cf|afc|sc|ac|as|ss|us|ud|sd|rc|rcd|cd|ca|sv|tsv|vfl|vfb|fsv|bsc|ogc|osc|aj|tsg|acf|sco|es|kv|sk|fk|pae|stade|olympique|real|sporting|club|calcio|balompie|alsace|1|04|05|07|29|1899|1901|1907|1913)\\b"
+    )
+
+    private val clubKeyCache = ConcurrentHashMap<String, String>(256)
 
     private val CLUB_ALIASES = mapOf(
         "man utd" to "manchester united",
@@ -324,27 +417,34 @@ object StatisticalEngine {
             match.awayScore != null
 
     fun normalizeClubKey(name: String): String {
-        val rawAlpha = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD)
-            .replace(Regex("[\\u0300-\\u036f]"), "")
+        if (name.isBlank()) return ""
+        clubKeyCache[name]?.let { return it }
+
+        val rawAlpha = Normalizer.normalize(name, Normalizer.Form.NFD)
+            .replace(REGEX_DIACRITICS, "")
             .replace("ø", "o").replace("Ø", "o")
             .replace("æ", "ae").replace("Æ", "ae")
             .replace("ß", "ss")
             .lowercase()
-            .replace(Regex("['’./-]"), " ")
+            .replace(REGEX_PUNCT, " ")
             .replace("&", " ")
-            .replace(Regex("[^a-z0-9\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(REGEX_NON_ALNUM, " ")
+            .replace(REGEX_MULTI_SPACE, " ")
             .trim()
-        CLUB_ALIASES[rawAlpha]?.let { return it }
-        val cleaned = rawAlpha
-            .replace(
-                Regex("\\b(fc|cf|afc|sc|ac|as|ss|us|ud|sd|rc|rcd|cd|ca|sv|tsv|vfl|vfb|fsv|bsc|ogc|osc|aj|tsg|acf|sco|es|kv|sk|fk|pae|stade|olympique|real|sporting|club|calcio|balompie|alsace|1|04|05|07|29|1899|1901|1907|1913)\\b"),
-                " "
-            )
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        CLUB_ALIASES[cleaned]?.let { return it }
-        return cleaned.ifBlank { rawAlpha }
+
+        val result = CLUB_ALIASES[rawAlpha] ?: run {
+            val cleaned = rawAlpha
+                .replace(REGEX_CLUB_SUFFIXES, " ")
+                .replace(REGEX_MULTI_SPACE, " ")
+                .trim()
+            CLUB_ALIASES[cleaned] ?: cleaned.ifBlank { rawAlpha }
+        }
+
+        if (clubKeyCache.size > 4096) {
+            clubKeyCache.clear()
+        }
+        clubKeyCache[name] = result
+        return result
     }
 
     fun clubsMatch(keyA: String, keyB: String): Boolean {
@@ -421,81 +521,85 @@ object StatisticalEngine {
         }
     }
 
+    private fun updateEloInPlace(elo: MutableMap<String, Double>, m: EngineMatch, homeAdvantageElo: Double) {
+        val hKey = canonicalTeamKey(m.leagueId, m.homeTeamId, m.homeTeamName)
+        val aKey = canonicalTeamKey(m.leagueId, m.awayTeamId, m.awayTeamName)
+        val rH = elo[hKey] ?: elo[m.homeTeamId] ?: 1500.0
+        val rA = elo[aKey] ?: elo[m.awayTeamId] ?: 1500.0
+        val hs = m.homeScore ?: 0
+        val asVal = m.awayScore ?: 0
+        val expH = 1.0 / (1.0 + 10.0.pow((rA - (rH + homeAdvantageElo)) / 400.0))
+        val actualH = when {
+            hs > asVal -> 1.0
+            hs == asVal -> 0.5
+            else -> 0.0
+        }
+        val diff = abs(hs - asVal)
+        val mov = if (diff <= 1) 1.0 else ln((diff + 1).toDouble())
+        val k = 24.0 * mov
+        val nextH = rH + k * (actualH - expH)
+        val nextA = rA + k * ((1.0 - actualH) - (1.0 - expH))
+        elo[hKey] = nextH
+        elo[m.homeTeamId] = nextH
+        elo[aKey] = nextA
+        elo[m.awayTeamId] = nextA
+    }
+
     fun computeChronologicalEloMap(
         completed: List<EngineMatch>,
         params: ModelParameters
     ): Map<String, Double> {
-        val elo = mutableMapOf<String, Double>()
+        val elo = HashMap<String, Double>(256)
         val sorted = completed
             .filter { isCompletedVerifiedFixture(it) }
             .sortedBy { it.kickoffEpochMs }
 
         for (m in sorted) {
-            val hKey = canonicalTeamKey(m.leagueId, m.homeTeamId, m.homeTeamName)
-            val aKey = canonicalTeamKey(m.leagueId, m.awayTeamId, m.awayTeamName)
-            val rH = elo[hKey] ?: elo[m.homeTeamId] ?: 1500.0
-            val rA = elo[aKey] ?: elo[m.awayTeamId] ?: 1500.0
-            val hs = m.homeScore ?: 0
-            val asVal = m.awayScore ?: 0
-            val expH = 1.0 / (1.0 + 10.0.pow((rA - (rH + params.homeAdvantageElo)) / 400.0))
-            val actualH = when {
-                hs > asVal -> 1.0
-                hs == asVal -> 0.5
-                else -> 0.0
-            }
-            val diff = abs(hs - asVal)
-            val mov = if (diff <= 1) 1.0 else ln((diff + 1).toDouble())
-            val k = 24.0 * mov
-            val nextH = rH + k * (actualH - expH)
-            val nextA = rA + k * ((1.0 - actualH) - (1.0 - expH))
-            elo[hKey] = nextH
-            elo[m.homeTeamId] = nextH
-            elo[aKey] = nextA
-            elo[m.awayTeamId] = nextA
+            updateEloInPlace(elo, m, params.homeAdvantageElo)
         }
         return elo
     }
 
-    fun predictMatch(
+    private fun sameTeam(
+        mLeagueId: String,
+        mTeamId: String,
+        mTeamName: String,
+        targetLeagueId: String,
+        targetId: String,
+        targetCanonKey: String,
+        targetNorm: String
+    ): Boolean {
+        if (mTeamId == targetId) return true
+        if (mLeagueId != targetLeagueId) return false
+        if (canonicalTeamKey(mLeagueId, mTeamId, mTeamName) == targetCanonKey) return true
+        return clubsMatch(normalizeClubKey(mTeamName), targetNorm)
+    }
+
+    private fun predictMatchWithIndex(
         match: EngineMatch,
-        history: List<EngineMatch>,
-        params: ModelParameters = ModelParameters(),
-        precomputedElo: Map<String, Double>? = null
+        index: TeamHistoryIndex,
+        params: ModelParameters,
+        eloMap: Map<String, Double>
     ): PredictionOutput {
-        // Strict anti-leakage barrier: only verified completed matches strictly BEFORE match kickoff
-        val prior = history.filter {
-            isCompletedVerifiedFixture(it) && it.kickoffEpochMs < match.kickoffEpochMs
-        }
-
-        val eloMap = precomputedElo ?: computeChronologicalEloMap(prior, params)
-        val leaguePool = prior.filter { it.leagueId == match.leagueId }.ifEmpty { prior }
-        val baseGoalRate = if (leaguePool.isNotEmpty()) {
-            val total = leaguePool.sumOf { (it.homeScore ?: 0) + (it.awayScore ?: 0) }
-            clamp(total.toDouble() / (leaguePool.size * 2.0), 0.95, 2.0)
-        } else 1.32
-
-        fun sameTeam(mLeagueId: String, mTeamId: String, mTeamName: String, targetId: String, targetCanonKey: String, targetNorm: String): Boolean {
-            if (mTeamId == targetId) return true
-            if (mLeagueId != match.leagueId) return false
-            if (canonicalTeamKey(mLeagueId, mTeamId, mTeamName) == targetCanonKey) return true
-            return clubsMatch(normalizeClubKey(mTeamName), targetNorm)
-        }
+        val baseGoalRate = index.baseGoalRate(match.leagueId)
 
         fun teamRates(teamId: String, teamName: String): Triple<Double, Double, Int> {
             val targetNorm = normalizeClubKey(teamName)
             val targetCanon = canonicalTeamKey(match.leagueId, teamId, teamName)
-            val teamMatches = prior.filter { m ->
-                sameTeam(m.leagueId, m.homeTeamId, m.homeTeamName, teamId, targetCanon, targetNorm) ||
-                    sameTeam(m.leagueId, m.awayTeamId, m.awayTeamName, teamId, targetCanon, targetNorm)
-            }
+            val candidates = index.collectTeamMatches(match.leagueId, teamId, teamName, match.kickoffEpochMs)
             var wSum = 0.0
             var gfSum = 0.0
             var gaSum = 0.0
+            var count = 0
             val halfLife = max(7.0, params.timeDecayHalfLifeDays)
-            for (m in teamMatches) {
+            for (idx in candidates.indices) {
+                val m = candidates[idx]
+                val isHome = sameTeam(m.leagueId, m.homeTeamId, m.homeTeamName, match.leagueId, teamId, targetCanon, targetNorm)
+                val isAway = !isHome && sameTeam(m.leagueId, m.awayTeamId, m.awayTeamName, match.leagueId, teamId, targetCanon, targetNorm)
+                if (!isHome && !isAway) continue
+                count++
                 val ageDays = max(0.0, (match.kickoffEpochMs - m.kickoffEpochMs) / 86_400_000.0)
                 val w = exp((-ln(2.0) * ageDays) / halfLife)
-                val isHome = sameTeam(m.leagueId, m.homeTeamId, m.homeTeamName, teamId, targetCanon, targetNorm)
                 gfSum += w * (if (isHome) m.homeScore ?: 0 else m.awayScore ?: 0)
                 gaSum += w * (if (isHome) m.awayScore ?: 0 else m.homeScore ?: 0)
                 wSum += w
@@ -503,7 +607,7 @@ object StatisticalEngine {
             val priorW = params.shrinkagePriorMatches
             val atk = clamp(((gfSum + priorW * baseGoalRate) / (wSum + priorW)) / baseGoalRate, 0.5, 2.1)
             val def = clamp(((gaSum + priorW * baseGoalRate) / (wSum + priorW)) / baseGoalRate, 0.5, 2.1)
-            return Triple(atk, def, teamMatches.size)
+            return Triple(atk, def, count)
         }
 
         val (hAtk, hDef, hCount) = teamRates(match.homeTeamId, match.homeTeamName)
@@ -512,7 +616,7 @@ object StatisticalEngine {
         val lambdaH = clamp(baseGoalRate * params.homeGoalBoost * hAtk * aDef, 0.25, 4.2)
         val lambdaA = clamp((baseGoalRate / sqrt(params.homeGoalBoost)) * aAtk * hDef, 0.20, 4.0)
 
-        val scorelines = mutableListOf<ScorelineProb>()
+        val scorelines = ArrayList<ScorelineProb>(64)
         var pHome = 0.0
         var pDraw = 0.0
         var pAway = 0.0
@@ -520,11 +624,12 @@ object StatisticalEngine {
         var btts = 0.0
         var mass = 0.0
 
+        val pmfH = DoubleArray(8) { poissonPmf(it, lambdaH) }
+        val pmfA = DoubleArray(8) { poissonPmf(it, lambdaA) }
         val rawGrid = Array(8) { DoubleArray(8) }
         for (i in 0..7) {
             for (j in 0..7) {
-                val p = poissonPmf(i, lambdaH) * poissonPmf(j, lambdaA) *
-                    dixonColesTau(i, j, lambdaH, lambdaA, params.rho)
+                val p = pmfH[i] * pmfA[j] * dixonColesTau(i, j, lambdaH, lambdaA, params.rho)
                 rawGrid[i][j] = p
                 mass += p
             }
@@ -566,9 +671,11 @@ object StatisticalEngine {
         var fhH = 0.0
         var fhD = 0.0
         var fhA = 0.0
+        val fhPmfH = DoubleArray(5) { poissonPmf(it, lambdaH * 0.44) }
+        val fhPmfA = DoubleArray(5) { poissonPmf(it, lambdaA * 0.44) }
         for (i in 0..4) {
             for (j in 0..4) {
-                val p = poissonPmf(i, lambdaH * 0.44) * poissonPmf(j, lambdaA * 0.44)
+                val p = fhPmfH[i] * fhPmfA[j]
                 when {
                     i > j -> fhH += p
                     i == j -> fhD += p
@@ -578,9 +685,11 @@ object StatisticalEngine {
         }
         val (fhFinalH, fhFinalD, fhFinalA) = normalizeProbabilityTriple(fhH, fhD, fhA)
 
-        val entropy = -listOf(finalH, finalD, finalA)
-            .map { max(1e-6, it) }
-            .sumOf { it * ln(it) } / ln(3.0)
+        val entropy = -(
+            max(1e-6, finalH) * ln(max(1e-6, finalH)) +
+                max(1e-6, finalD) * ln(max(1e-6, finalD)) +
+                max(1e-6, finalA) * ln(max(1e-6, finalA))
+            ) / ln(3.0)
 
         val quality = when {
             hCount < 3 || aCount < 3 -> "insufficient"
@@ -620,6 +729,44 @@ object StatisticalEngine {
             fixtureStatus = validateFixtureStatus(match),
             entropyUncertainty = roundTo(clamp(entropy, 0.0, 1.0), 3)
         )
+    }
+
+    fun predictMatch(
+        match: EngineMatch,
+        history: List<EngineMatch>,
+        params: ModelParameters = ModelParameters(),
+        precomputedElo: Map<String, Double>? = null
+    ): PredictionOutput {
+        // Strict anti-leakage barrier: only verified completed matches strictly BEFORE match kickoff
+        val index = TeamHistoryIndex()
+        val prior = ArrayList<EngineMatch>()
+        for (m in history) {
+            if (isCompletedVerifiedFixture(m) && m.kickoffEpochMs < match.kickoffEpochMs) {
+                index.addCompletedMatch(m)
+                if (precomputedElo == null) prior.add(m)
+            }
+        }
+        val eloMap = precomputedElo ?: computeChronologicalEloMap(prior, params)
+        return predictMatchWithIndex(match, index, params, eloMap)
+    }
+
+    fun predictMatchesBatch(
+        targets: List<EngineMatch>,
+        completedHistory: List<EngineMatch>,
+        params: ModelParameters = ModelParameters(),
+        precomputedElo: Map<String, Double>? = null
+    ): List<PredictionOutput> {
+        if (targets.isEmpty()) return emptyList()
+        val index = TeamHistoryIndex()
+        val verified = ArrayList<EngineMatch>(completedHistory.size)
+        for (m in completedHistory) {
+            if (isCompletedVerifiedFixture(m)) {
+                index.addCompletedMatch(m)
+                if (precomputedElo == null) verified.add(m)
+            }
+        }
+        val eloMap = precomputedElo ?: computeChronologicalEloMap(verified, params)
+        return targets.map { predictMatchWithIndex(it, index, params, eloMap) }
     }
 
     fun analyzeOddsEdge(
@@ -759,34 +906,22 @@ object StatisticalEngine {
             return EvaluationSummary(params.version, 0, 0.0, 0.0, 0.0)
         }
 
-        val elo = mutableMapOf<String, Double>()
-        val records = mutableListOf<Pair<Triple<Double, Double, Double>, Int>>()
+        val elo = HashMap<String, Double>(256)
+        val index = TeamHistoryIndex()
+        val records = ArrayList<Pair<Triple<Double, Double, Double>, Int>>(completed.size)
 
         for (i in completed.indices) {
             val m = completed[i]
             val hs = m.homeScore ?: 0
             val asVal = m.awayScore ?: 0
             if (i >= warmupCount) {
-                val pred = predictMatch(m, completed.subList(0, i), params, elo)
+                val pred = predictMatchWithIndex(m, index, params, elo)
                 records.add(
                     Triple(pred.homeWinProb, pred.drawProb, pred.awayWinProb) to outcomeIndex(hs, asVal)
                 )
             }
-            val hKey = canonicalTeamKey(m.leagueId, m.homeTeamId, m.homeTeamName)
-            val aKey = canonicalTeamKey(m.leagueId, m.awayTeamId, m.awayTeamName)
-            val rH = elo[hKey] ?: elo[m.homeTeamId] ?: 1500.0
-            val rA = elo[aKey] ?: elo[m.awayTeamId] ?: 1500.0
-            val expH = 1.0 / (1.0 + 10.0.pow((rA - (rH + params.homeAdvantageElo)) / 400.0))
-            val actualH = if (hs > asVal) 1.0 else if (hs == asVal) 0.5 else 0.0
-            val diff = abs(hs - asVal)
-            val mov = if (diff <= 1) 1.0 else ln((diff + 1).toDouble())
-            val k = 24.0 * mov
-            val nextH = rH + k * (actualH - expH)
-            val nextA = rA + k * ((1.0 - actualH) - (1.0 - expH))
-            elo[hKey] = nextH
-            elo[m.homeTeamId] = nextH
-            elo[aKey] = nextA
-            elo[m.awayTeamId] = nextA
+            index.addCompletedMatch(m)
+            updateEloInPlace(elo, m, params.homeAdvantageElo)
         }
 
         return evaluateRecords(params.version, records)
@@ -794,7 +929,7 @@ object StatisticalEngine {
 
     /**
      * Strict out-of-sample chronological Train (50%) -> Validation (20%) -> Holdout Test (30%) benchmark.
-     * Prevents target leakage across baselines and candidate models.
+     * Uses incremental chronological indexing to evaluate in O(N) time without target leakage.
      */
     fun evaluateHoldoutSuite(
         matches: List<EngineMatch>,
@@ -811,13 +946,25 @@ object StatisticalEngine {
 
         val trainEnd = max(8, (completed.size * 0.50).toInt())
         val valEnd = max(trainEnd + 3, (completed.size * 0.70).toInt())
-        val testMatches = completed.subList(valEnd, completed.size)
+        val testCount = completed.size - valEnd
 
-        val priorForFreq = completed.subList(0, valEnd)
         val counts = IntArray(3)
-        for (m in priorForFreq) {
+        val index = TeamHistoryIndex()
+        val poissonParams = ModelParameters(
+            version = "v1.0-poisson-base",
+            rho = 0.0,
+            eloBlendWeight = 0.0
+        )
+        val eloPoisson = HashMap<String, Double>(256)
+        val eloChamp = HashMap<String, Double>(256)
+
+        for (i in 0 until valEnd) {
+            val m = completed[i]
             counts[outcomeIndex(m.homeScore ?: 0, m.awayScore ?: 0)]++
+            index.addCompletedMatch(m)
+            updateEloInPlace(eloChamp, m, championParams.homeAdvantageElo)
         }
+
         val majorityIdx = (0..2).maxBy { counts[it] }
         val majTriple = when (majorityIdx) {
             0 -> Triple(0.98, 0.01, 0.01)
@@ -830,57 +977,35 @@ object StatisticalEngine {
             counts[2].toDouble()
         )
 
-        val majRecords = mutableListOf<Pair<Triple<Double, Double, Double>, Int>>()
-        val histRecords = mutableListOf<Pair<Triple<Double, Double, Double>, Int>>()
-        val poissonRecords = mutableListOf<Pair<Triple<Double, Double, Double>, Int>>()
-        val champRecords = mutableListOf<Pair<Triple<Double, Double, Double>, Int>>()
-
-        val poissonParams = ModelParameters(
-            version = "v1.0-poisson-base",
-            rho = 0.0,
-            eloBlendWeight = 0.0
-        )
-
-        // Pre-warm Elo up to test start (strictly before test matches)
-        val eloPoisson = computeChronologicalEloMap(completed.subList(0, valEnd), poissonParams).toMutableMap()
-        val eloChamp = computeChronologicalEloMap(completed.subList(0, valEnd), championParams).toMutableMap()
+        val majRecords = ArrayList<Pair<Triple<Double, Double, Double>, Int>>(testCount)
+        val histRecords = ArrayList<Pair<Triple<Double, Double, Double>, Int>>(testCount)
+        val poissonRecords = ArrayList<Pair<Triple<Double, Double, Double>, Int>>(testCount)
+        val champRecords = ArrayList<Pair<Triple<Double, Double, Double>, Int>>(testCount)
 
         for (i in valEnd until completed.size) {
             val m = completed[i]
             val hs = m.homeScore ?: 0
             val asVal = m.awayScore ?: 0
             val actual = outcomeIndex(hs, asVal)
-            val priorSlice = completed.subList(0, i)
 
             majRecords.add(majTriple to actual)
             histRecords.add(histTriple to actual)
 
-            val pPred = predictMatch(m, priorSlice, poissonParams, eloPoisson)
+            val pPred = predictMatchWithIndex(m, index, poissonParams, eloPoisson)
             poissonRecords.add(Triple(pPred.homeWinProb, pPred.drawProb, pPred.awayWinProb) to actual)
 
-            val cPred = predictMatch(m, priorSlice, championParams, eloChamp)
+            val cPred = predictMatchWithIndex(m, index, championParams, eloChamp)
             champRecords.add(Triple(cPred.homeWinProb, cPred.drawProb, cPred.awayWinProb) to actual)
 
-            // Sequential walk-forward Elo update strictly AFTER predicting m
-            val hKey = canonicalTeamKey(m.leagueId, m.homeTeamId, m.homeTeamName)
-            val aKey = canonicalTeamKey(m.leagueId, m.awayTeamId, m.awayTeamName)
-            val rH = eloChamp[hKey] ?: eloChamp[m.homeTeamId] ?: 1500.0
-            val rA = eloChamp[aKey] ?: eloChamp[m.awayTeamId] ?: 1500.0
-            val expH = 1.0 / (1.0 + 10.0.pow((rA - (rH + championParams.homeAdvantageElo)) / 400.0))
-            val actualH = if (hs > asVal) 1.0 else if (hs == asVal) 0.5 else 0.0
-            val diff = abs(hs - asVal)
-            val mov = if (diff <= 1) 1.0 else ln((diff + 1).toDouble())
-            val k = 24.0 * mov
-            eloChamp[hKey] = rH + k * (actualH - expH)
-            eloChamp[m.homeTeamId] = eloChamp[hKey]!!
-            eloChamp[aKey] = rA + k * ((1.0 - actualH) - (1.0 - expH))
-            eloChamp[m.awayTeamId] = eloChamp[aKey]!!
+            // Sequential walk-forward updates strictly AFTER predicting m
+            index.addCompletedMatch(m)
+            updateEloInPlace(eloChamp, m, championParams.homeAdvantageElo)
         }
 
         return SplitEvaluationReport(
             trainCount = trainEnd,
             valCount = valEnd - trainEnd,
-            testCount = testMatches.size,
+            testCount = testCount,
             majorityBaseline = evaluateRecords("baseline-majority-class", majRecords),
             historicalBaseline = evaluateRecords("baseline-historical-freq", histRecords),
             poissonBaseline = evaluateRecords("v1.0-poisson-base", poissonRecords),

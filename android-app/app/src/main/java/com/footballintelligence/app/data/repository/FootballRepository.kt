@@ -15,20 +15,29 @@ import com.footballintelligence.app.engine.MostLikelyOutcome
 import com.footballintelligence.app.engine.PredictionOutput
 import com.footballintelligence.app.engine.StatisticalEngine
 import com.google.gson.GsonBuilder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import retrofit2.HttpException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 import kotlin.math.ln
-import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
+
+data class SyncSummary(
+    val totalMatches: Int,
+    val warningMessage: String? = null
+)
 
 class FootballRepository(
     private val dao: FootballDao,
@@ -43,83 +52,163 @@ class FootballRepository(
     fun observeSavedPredictions(): Flow<List<SavedPredictionEntity>> = dao.observeSavedPredictions()
     fun observeNotifications(): Flow<List<AppNotificationEntity>> = dao.observeNotifications()
 
-    suspend fun syncFromSources(footballDataApiKey: String = ""): Result<Int> = runCatching {
-        val nowMs = System.currentTimeMillis()
-        val nowIso = Instant.ofEpochMilli(nowMs).toString()
-        val existingMap = dao.getAllMatchesSnapshot().associateBy { it.id }.toMutableMap()
-        val standingRows = mutableListOf<StandingEntity>()
-        val canonicalTeamLookup = mutableMapOf<String, String>()
+    suspend fun syncFromSources(footballDataApiKey: String = ""): Result<SyncSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val nowMs = System.currentTimeMillis()
+            val nowIso = Instant.ofEpochMilli(nowMs).toString()
+            val existingMap = dao.getAllMatchesSnapshot().associateBy { it.id }.toMutableMap()
+            val standingRows = mutableListOf<StandingEntity>()
+            val canonicalTeamLookup = HashMap<String, String>(256)
+            val leagueBucketIndex = HashMap<String, MutableList<String>>(512)
+            var fdWarning: String? = null
 
-        fun registerCanonicalTeam(league: String, teamId: String, vararg names: String?) {
-            if (teamId.contains(":fd-")) return
-            for (n in names) {
-                val norm = StatisticalEngine.normalizeClubKey(n.orEmpty())
-                if (norm.isNotBlank()) {
-                    canonicalTeamLookup.putIfAbsent("$league:$norm", teamId)
+            fun bucketKey(leagueId: String, epochMs: Long): String {
+                val bucket = epochMs / (36L * 3_600_000L)
+                return "$leagueId:$bucket"
+            }
+
+            fun indexExistingMatch(m: MatchEntity) {
+                val bk = bucketKey(m.leagueId, m.kickoffEpochMs)
+                leagueBucketIndex.getOrPut(bk) { ArrayList(8) }.add(m.id)
+            }
+
+            fun registerCanonicalTeam(league: String, teamId: String, vararg names: String?) {
+                if (teamId.contains(":fd-")) return
+                for (n in names) {
+                    val norm = StatisticalEngine.normalizeClubKey(n.orEmpty())
+                    if (norm.isNotBlank()) {
+                        canonicalTeamLookup.putIfAbsent("$league:$norm", teamId)
+                    }
                 }
             }
-        }
 
-        existingMap.values.forEach { m ->
-            registerCanonicalTeam(m.leagueId, m.homeTeamId, m.homeTeamName)
-            registerCanonicalTeam(m.leagueId, m.awayTeamId, m.awayTeamName)
-        }
-
-        val todayUtc = LocalDate.now(ZoneOffset.UTC)
-        val scoreboardDates = (-2L..2L).map { todayUtc.plusDays(it).format(dateFormatter) }
-
-        fun upsertIncomingEspn(incoming: MatchEntity) {
-            registerCanonicalTeam(incoming.leagueId, incoming.homeTeamId, incoming.homeTeamName)
-            registerCanonicalTeam(incoming.leagueId, incoming.awayTeamId, incoming.awayTeamName)
-            val prev = existingMap[incoming.id]
-            // Never overwrite a dual-verified completed score unless incoming also carries finished verification
-            if (prev == null || !(prev.status == "completed" && prev.validationStatus == "dual_verified")) {
-                existingMap[incoming.id] = incoming
+            existingMap.values.forEach { m ->
+                registerCanonicalTeam(m.leagueId, m.homeTeamId, m.homeTeamName)
+                registerCanonicalTeam(m.leagueId, m.awayTeamId, m.awayTeamName)
+                indexExistingMatch(m)
             }
-        }
 
-        for (league in trackedLeagues) {
-            runCatching {
-                coroutineScope {
-                    val sbList = scoreboardDates.map { dateStr ->
-                        async { runCatching { api.getScoreboard(league, dateStr) }.getOrNull() }
-                    }.awaitAll()
+            val todayUtc = LocalDate.now(ZoneOffset.UTC)
+            val scoreboardDates = (-2L..2L).map { todayUtc.plusDays(it).format(dateFormatter) }
+
+            fun upsertIncomingEspn(incoming: MatchEntity) {
+                registerCanonicalTeam(incoming.leagueId, incoming.homeTeamId, incoming.homeTeamName)
+                registerCanonicalTeam(incoming.leagueId, incoming.awayTeamId, incoming.awayTeamName)
+                val prev = existingMap[incoming.id]
+                if (prev == null || !(prev.status == "completed" && prev.validationStatus == "dual_verified")) {
+                    existingMap[incoming.id] = incoming
+                    if (prev == null) indexExistingMatch(incoming)
+                }
+            }
+
+            // STAGE 1: Fast Parallel First Paint (Scoreboards + Standings across all 6 leagues)
+            val leagueTeamIds = HashMap<String, List<String>>()
+            var espnNetworkSuccesses = 0
+
+            coroutineScope {
+                val leagueJobs = trackedLeagues.map { league ->
+                    async {
+                        val sbList = scoreboardDates.map { dateStr ->
+                            async { runCatching { api.getScoreboard(league, dateStr) }.getOrNull() }
+                        }.awaitAll()
+                        val st = async { runCatching { api.getStandings(league) }.getOrNull() }.await()
+                        Triple(league, sbList, st)
+                    }
+                }
+                val stage1Results = leagueJobs.awaitAll()
+
+                for ((league, sbList, st) in stage1Results) {
                     sbList.forEach { sb ->
+                        if (sb != null) espnNetworkSuccesses++
                         sb?.events?.forEach { ev ->
                             parseEvent(ev, league, nowIso, nowMs)?.let(::upsertIncomingEspn)
                         }
                     }
-                }
 
-                val st = api.getStandings(league)
-                val entries = st.children?.firstOrNull()?.standings?.entries.orEmpty()
-                entries.forEachIndexed { idx, entry ->
-                    val rawId = entry.team?.id ?: return@forEachIndexed
-                    val fullTeamId = "$league:$rawId"
-                    val displayName = entry.team.displayName ?: entry.team.shortDisplayName ?: rawId
-                    registerCanonicalTeam(league, fullTeamId, entry.team.displayName, entry.team.shortDisplayName)
-                    fun statVal(n: String): Int =
-                        entry.stats?.firstOrNull { it.name == n }?.value?.toInt() ?: 0
-                    standingRows.add(
-                        StandingEntity(
-                            teamId = fullTeamId,
-                            leagueId = league,
-                            rank = statVal("rank").takeIf { it > 0 } ?: (idx + 1),
-                            teamName = displayName,
-                            played = statVal("gamesPlayed"),
-                            wins = statVal("wins"),
-                            draws = statVal("ties"),
-                            losses = statVal("losses"),
-                            goalDiff = statVal("pointDifferential"),
-                            points = statVal("points")
+                    val entries = st?.children?.firstOrNull()?.standings?.entries.orEmpty()
+                    if (st != null) espnNetworkSuccesses++
+                    val teamIdsForLeague = ArrayList<String>(entries.size)
+                    entries.forEachIndexed { idx, entry ->
+                        val rawId = entry.team?.id ?: return@forEachIndexed
+                        teamIdsForLeague.add(rawId)
+                        val fullTeamId = "$league:$rawId"
+                        val displayName = entry.team.displayName ?: entry.team.shortDisplayName ?: rawId
+                        registerCanonicalTeam(league, fullTeamId, entry.team.displayName, entry.team.shortDisplayName)
+                        fun statVal(n: String): Int =
+                            entry.stats?.firstOrNull { it.name == n }?.value?.toInt() ?: 0
+                        standingRows.add(
+                            StandingEntity(
+                                teamId = fullTeamId,
+                                leagueId = league,
+                                rank = statVal("rank").takeIf { it > 0 } ?: (idx + 1),
+                                teamName = displayName,
+                                played = statVal("gamesPlayed"),
+                                wins = statVal("wins"),
+                                draws = statVal("ties"),
+                                losses = statVal("losses"),
+                                goalDiff = statVal("pointDifferential"),
+                                points = statVal("points")
+                            )
                         )
-                    )
+                    }
+                    leagueTeamIds[league] = teamIdsForLeague.distinct().take(24)
                 }
+            }
 
-                // Fetch full season schedules for all league clubs in bounded batches of 6
-                val teamIds = entries.mapNotNull { it.team?.id }.distinct().take(24)
+            // Dual-source enrichment from Football-Data.org v4 when key is provided
+            val trimmedKey = footballDataApiKey.trim()
+            val fdApi = footballDataApi
+            var fdSuccesses = 0
+            if (fdApi != null && trimmedKey.isNotEmpty()) {
+                for (league in trackedLeagues) {
+                    currentCoroutineContext().ensureActive()
+                    val code = FootballDataApi.toCompetitionCode(league) ?: continue
+                    val fdAttempt = runCatching { fdApi.getCompetitionMatches(code, trimmedKey) }
+                    if (fdAttempt.isSuccess) {
+                        fdSuccesses++
+                        fdAttempt.getOrNull()?.matches?.forEach { fdMatch ->
+                            mergeFootballDataMatch(
+                                map = existingMap,
+                                bucketIndex = leagueBucketIndex,
+                                fd = fdMatch,
+                                leagueId = league,
+                                nowIso = nowIso,
+                                nowMs = nowMs,
+                                canonicalTeamLookup = canonicalTeamLookup
+                            )
+                        }
+                    } else {
+                        val ex = fdAttempt.exceptionOrNull()
+                        if (ex is HttpException && (ex.code() == 400 || ex.code() == 401 || ex.code() == 403)) {
+                            fdWarning = "Football-Data API key rejected (HTTP ${ex.code()}). Using ESPN public feed."
+                            break // Stop hammering FD with invalid token
+                        } else if (ex is HttpException && ex.code() == 429) {
+                            fdWarning = "Football-Data rate limit reached (HTTP 429). Partial sync applied."
+                            break
+                        }
+                    }
+                    delay(180)
+                }
+            }
+
+            // Publish Stage 1 immediately so the UI populates in ~1-2 seconds!
+            val stage1Deduped = withContext(Dispatchers.Default) {
+                deduplicateAndValidate(existingMap.values.toList(), nowMs, canonicalTeamLookup)
+            }
+            if (stage1Deduped.isNotEmpty()) dao.upsertMatches(stage1Deduped)
+            if (standingRows.isNotEmpty()) dao.upsertStandings(standingRows)
+
+            if (espnNetworkSuccesses == 0 && fdSuccesses == 0 && existingMap.isEmpty()) {
+                throw IllegalStateException("Network unavailable or API requests failed. Check connection / API key.")
+            }
+
+            // STAGE 2: Full Season Team Schedules for Elo & Dixon-Coles depth (bounded concurrent batches)
+            for (league in trackedLeagues) {
+                currentCoroutineContext().ensureActive()
+                val teamIds = leagueTeamIds[league].orEmpty()
+                if (teamIds.isEmpty()) continue
                 coroutineScope {
-                    teamIds.chunked(6).forEach { batch ->
+                    teamIds.chunked(8).forEach { batch ->
                         val responses = batch.map { rawId ->
                             async { runCatching { api.getTeamSchedule(league, rawId) }.getOrNull() }
                         }.awaitAll()
@@ -131,31 +220,15 @@ class FootballRepository(
                     }
                 }
             }
-        }
 
-        // Dual-source enrichment from Football-Data.org v4 when key is provided
-        val trimmedKey = footballDataApiKey.trim()
-        val fdApi = footballDataApi
-        if (fdApi != null && trimmedKey.isNotEmpty()) {
-            for (league in trackedLeagues) {
-                val code = FootballDataApi.toCompetitionCode(league) ?: continue
-                runCatching {
-                    val fdRes = fdApi.getCompetitionMatches(code, trimmedKey)
-                    fdRes.matches?.forEach { fdMatch ->
-                        mergeFootballDataMatch(existingMap, fdMatch, league, nowIso, nowMs, canonicalTeamLookup)
-                    }
-                }
-                delay(200)
+            val finalDeduped = withContext(Dispatchers.Default) {
+                deduplicateAndValidate(existingMap.values.toList(), nowMs, canonicalTeamLookup)
             }
+            if (finalDeduped.isNotEmpty()) dao.upsertMatches(finalDeduped)
+
+            reconcileSavedPredictions(finalDeduped, nowMs)
+            SyncSummary(totalMatches = finalDeduped.size, warningMessage = fdWarning)
         }
-
-        // Deduplicate & revalidate all fixtures against current UTC time
-        val dedupedMatches = deduplicateAndValidate(existingMap.values.toList(), nowMs, canonicalTeamLookup)
-        if (dedupedMatches.isNotEmpty()) dao.upsertMatches(dedupedMatches)
-        if (standingRows.isNotEmpty()) dao.upsertStandings(standingRows)
-
-        reconcileSavedPredictions(dedupedMatches, nowMs)
-        dedupedMatches.size
     }
 
     private fun deduplicateAndValidate(
@@ -163,7 +236,9 @@ class FootballRepository(
         nowMs: Long,
         canonicalTeamLookup: Map<String, String>
     ): List<MatchEntity> {
-        val byKey = LinkedHashMap<String, MatchEntity>()
+        val byKey = LinkedHashMap<String, MatchEntity>(raw.size)
+        // Bucket index ("leagueId:timeBucket") -> keys in byKey for O(1) duplicate detection
+        val bucketMap = HashMap<String, MutableList<String>>(raw.size)
 
         fun priority(m: MatchEntity): Int {
             var s = 0
@@ -195,20 +270,31 @@ class FootballRepository(
                 statusReason = if (canonicalStatus == CanonicalFixtureStatus.UNKNOWN) "stale_or_unverified" else null
             )
 
-            val matchKey = byKey.entries.firstOrNull { (_, prev) ->
-                prev.leagueId == cleaned.leagueId &&
-                    abs(prev.kickoffEpochMs - cleaned.kickoffEpochMs) <= 36L * 3_600_000L &&
-                    StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey(prev.homeTeamName), hNorm) &&
-                    StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey(prev.awayTeamName), aNorm)
-            }?.key
+            val baseBucket = cleaned.kickoffEpochMs / (36L * 3_600_000L)
+            var matchedKey: String? = null
+            for (delta in -1L..1L) {
+                val ids = bucketMap["${cleaned.leagueId}:${baseBucket + delta}"] ?: continue
+                for (existingId in ids) {
+                    val prev = byKey[existingId] ?: continue
+                    if (abs(prev.kickoffEpochMs - cleaned.kickoffEpochMs) <= 36L * 3_600_000L &&
+                        StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey(prev.homeTeamName), hNorm) &&
+                        StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey(prev.awayTeamName), aNorm)
+                    ) {
+                        matchedKey = existingId
+                        break
+                    }
+                }
+                if (matchedKey != null) break
+            }
 
-            if (matchKey == null) {
+            if (matchedKey == null) {
                 byKey[cleaned.id] = cleaned
+                bucketMap.getOrPut("${cleaned.leagueId}:$baseBucket") { ArrayList(4) }.add(cleaned.id)
             } else {
-                val prev = byKey.getValue(matchKey)
+                val prev = byKey.getValue(matchedKey)
                 val winner = if (priority(cleaned) >= priority(prev)) cleaned else prev
                 val other = if (winner === cleaned) prev else cleaned
-                byKey[matchKey] = winner.copy(
+                byKey[matchedKey] = winner.copy(
                     homeHalfScore = winner.homeHalfScore ?: other.homeHalfScore,
                     awayHalfScore = winner.awayHalfScore ?: other.awayHalfScore
                 )
@@ -244,6 +330,7 @@ class FootballRepository(
 
     private fun mergeFootballDataMatch(
         map: MutableMap<String, MatchEntity>,
+        bucketIndex: MutableMap<String, MutableList<String>>,
         fd: FdMatchDto,
         leagueId: String,
         nowIso: String,
@@ -265,12 +352,23 @@ class FootballRepository(
         val hKey = StatisticalEngine.normalizeClubKey(hName)
         val aKey = StatisticalEngine.normalizeClubKey(aName)
 
-        val matchedKey = map.entries.firstOrNull { (_, existing) ->
-            existing.leagueId == leagueId &&
-                abs(existing.kickoffEpochMs - kickoffMs) <= 36L * 3_600_000L &&
-                StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey(existing.homeTeamName), hKey) &&
-                StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey(existing.awayTeamName), aKey)
-        }?.key
+        val baseBucket = kickoffMs / (36L * 3_600_000L)
+        var matchedKey: String? = null
+        for (delta in -1L..1L) {
+            val candidateIds = bucketIndex["$leagueId:${baseBucket + delta}"] ?: continue
+            for (cid in candidateIds) {
+                val existing = map[cid] ?: continue
+                if (existing.leagueId == leagueId &&
+                    abs(existing.kickoffEpochMs - kickoffMs) <= 36L * 3_600_000L &&
+                    StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey(existing.homeTeamName), hKey) &&
+                    StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey(existing.awayTeamName), aKey)
+                ) {
+                    matchedKey = cid
+                    break
+                }
+            }
+            if (matchedKey != null) break
+        }
 
         if (matchedKey != null) {
             val prev = map[matchedKey] ?: return
@@ -313,7 +411,7 @@ class FootballRepository(
 
         val id = "$leagueId:fd-$extId"
         val preKickoffNoScore = canonicalFd == CanonicalFixtureStatus.SCHEDULED || canonicalFd == CanonicalFixtureStatus.TIMED
-        map[id] = MatchEntity(
+        val created = MatchEntity(
             id = id,
             externalId = "fd-$extId",
             leagueId = leagueId,
@@ -334,112 +432,121 @@ class FootballRepository(
             validationStatus = if (canonicalFd == CanonicalFixtureStatus.FINISHED) "verified" else "partial",
             authoritativeStatus = canonicalFd.name
         )
+        map[id] = created
+        bucketIndex.getOrPut("$leagueId:$baseBucket") { ArrayList(8) }.add(id)
     }
 
     /**
      * Persists a pre-kickoff prediction ONLY if nowMs < kickoffEpochMs and never overwrites an existing prediction.
      */
-    suspend fun savePrediction(pred: PredictionOutput, nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (nowMs >= pred.kickoffEpochMs) return false
-        val rowId = dao.insertPredictionIfAbsent(
-            SavedPredictionEntity(
-                matchId = pred.matchId,
-                leagueId = pred.leagueId,
-                homeTeamName = pred.homeTeamName,
-                awayTeamName = pred.awayTeamName,
-                kickoffEpochMs = pred.kickoffEpochMs,
-                modelVersion = pred.modelVersion,
-                homeWinProb = pred.homeWinProb,
-                drawProb = pred.drawProb,
-                awayWinProb = pred.awayWinProb,
-                mostLikelyOutcome = pred.mostLikelyOutcome.name,
-                expectedHomeGoals = pred.expectedHomeGoals,
-                expectedAwayGoals = pred.expectedAwayGoals,
-                over25Prob = pred.over25Prob,
-                bttsProb = pred.bttsProb,
-                savedAtEpochMs = nowMs,
-                evaluated = false,
-                outcomeStatus = "PENDING"
+    suspend fun savePrediction(pred: PredictionOutput, nowMs: Long = System.currentTimeMillis()): Boolean =
+        withContext(Dispatchers.IO) {
+            if (nowMs >= pred.kickoffEpochMs) return@withContext false
+            val rowId = dao.insertPredictionIfAbsent(
+                SavedPredictionEntity(
+                    matchId = pred.matchId,
+                    leagueId = pred.leagueId,
+                    homeTeamName = pred.homeTeamName,
+                    awayTeamName = pred.awayTeamName,
+                    kickoffEpochMs = pred.kickoffEpochMs,
+                    modelVersion = pred.modelVersion,
+                    homeWinProb = pred.homeWinProb,
+                    drawProb = pred.drawProb,
+                    awayWinProb = pred.awayWinProb,
+                    mostLikelyOutcome = pred.mostLikelyOutcome.name,
+                    expectedHomeGoals = pred.expectedHomeGoals,
+                    expectedAwayGoals = pred.expectedAwayGoals,
+                    over25Prob = pred.over25Prob,
+                    bttsProb = pred.bttsProb,
+                    savedAtEpochMs = nowMs,
+                    evaluated = false,
+                    outcomeStatus = "PENDING"
+                )
             )
-        )
-        return rowId != -1L
-    }
+            rowId != -1L
+        }
 
     /**
      * Matches finished/voided matches against stored pre-kickoff predictions without mutating original probabilities.
      */
-    suspend fun reconcileSavedPredictions(matches: List<MatchEntity>, nowMs: Long = System.currentTimeMillis()): Int {
-        val byId = matches.associateBy { it.id }
-        val saved = dao.getSavedPredictionsSnapshot()
-        var settledCount = 0
+    suspend fun reconcileSavedPredictions(matches: List<MatchEntity>, nowMs: Long = System.currentTimeMillis()): Int =
+        withContext(Dispatchers.IO) {
+            val byId = matches.associateBy { it.id }
+            val saved = dao.getSavedPredictionsSnapshot()
+            var settledCount = 0
 
-        for (item in saved) {
-            if (item.evaluated) continue
-            val m = byId[item.matchId] ?: continue
-            val auth = StatisticalEngine.fromLegacyStatus(m.status, runCatching { CanonicalFixtureStatus.valueOf(m.authoritativeStatus) }.getOrNull())
-
-            if (auth == CanonicalFixtureStatus.CANCELLED || auth == CanonicalFixtureStatus.ABANDONED || auth == CanonicalFixtureStatus.POSTPONED) {
-                dao.settlePrediction(
-                    matchId = item.matchId,
-                    evaluated = true,
-                    outcomeStatus = "VOID",
-                    actualOutcome = auth.name,
-                    actualHomeScore = m.homeScore,
-                    actualAwayScore = m.awayScore,
-                    isCorrect = null,
-                    logLoss = null,
-                    brierScore = null,
-                    settledAtEpochMs = nowMs
+            for (item in saved) {
+                if (item.evaluated) continue
+                val m = byId[item.matchId] ?: continue
+                val auth = StatisticalEngine.fromLegacyStatus(
+                    m.status,
+                    runCatching { CanonicalFixtureStatus.valueOf(m.authoritativeStatus) }.getOrNull()
                 )
-                settledCount++
-                continue
-            }
 
-            if (auth == CanonicalFixtureStatus.FINISHED && m.homeScore != null && m.awayScore != null) {
-                val actualEnum = when {
-                    m.homeScore > m.awayScore -> MostLikelyOutcome.HOME_WIN
-                    m.homeScore == m.awayScore -> MostLikelyOutcome.DRAW
-                    else -> MostLikelyOutcome.AWAY_WIN
+                if (auth == CanonicalFixtureStatus.CANCELLED || auth == CanonicalFixtureStatus.ABANDONED || auth == CanonicalFixtureStatus.POSTPONED) {
+                    dao.settlePrediction(
+                        matchId = item.matchId,
+                        evaluated = true,
+                        outcomeStatus = "VOID",
+                        actualOutcome = auth.name,
+                        actualHomeScore = m.homeScore,
+                        actualAwayScore = m.awayScore,
+                        isCorrect = null,
+                        logLoss = null,
+                        brierScore = null,
+                        settledAtEpochMs = nowMs
+                    )
+                    settledCount++
+                    continue
                 }
-                val isCorrect = item.mostLikelyOutcome == actualEnum.name
-                val pActual = when (actualEnum) {
-                    MostLikelyOutcome.HOME_WIN -> item.homeWinProb
-                    MostLikelyOutcome.DRAW -> item.drawProb
-                    MostLikelyOutcome.AWAY_WIN -> item.awayWinProb
-                }.coerceIn(1e-6, 1.0 - 1e-6)
-                val loss = ((-ln(pActual)) * 10_000.0).roundToInt() / 10_000.0
-                val oH = if (actualEnum == MostLikelyOutcome.HOME_WIN) 1.0 else 0.0
-                val oD = if (actualEnum == MostLikelyOutcome.DRAW) 1.0 else 0.0
-                val oA = if (actualEnum == MostLikelyOutcome.AWAY_WIN) 1.0 else 0.0
-                val brier = (((item.homeWinProb - oH).pow(2) + (item.drawProb - oD).pow(2) + (item.awayWinProb - oA).pow(2)) * 10_000.0).roundToInt() / 10_000.0
 
-                dao.settlePrediction(
-                    matchId = item.matchId,
-                    evaluated = true,
-                    outcomeStatus = "SETTLED",
-                    actualOutcome = actualEnum.name,
-                    actualHomeScore = m.homeScore,
-                    actualAwayScore = m.awayScore,
-                    isCorrect = isCorrect,
-                    logLoss = loss,
-                    brierScore = brier,
-                    settledAtEpochMs = nowMs
-                )
-                settledCount++
+                if (auth == CanonicalFixtureStatus.FINISHED && m.homeScore != null && m.awayScore != null) {
+                    val actualEnum = when {
+                        m.homeScore > m.awayScore -> MostLikelyOutcome.HOME_WIN
+                        m.homeScore == m.awayScore -> MostLikelyOutcome.DRAW
+                        else -> MostLikelyOutcome.AWAY_WIN
+                    }
+                    val isCorrect = item.mostLikelyOutcome == actualEnum.name
+                    val pActual = when (actualEnum) {
+                        MostLikelyOutcome.HOME_WIN -> item.homeWinProb
+                        MostLikelyOutcome.DRAW -> item.drawProb
+                        MostLikelyOutcome.AWAY_WIN -> item.awayWinProb
+                    }.coerceIn(1e-6, 1.0 - 1e-6)
+                    val loss = ((-ln(pActual)) * 10_000.0).roundToInt() / 10_000.0
+                    val oH = if (actualEnum == MostLikelyOutcome.HOME_WIN) 1.0 else 0.0
+                    val oD = if (actualEnum == MostLikelyOutcome.DRAW) 1.0 else 0.0
+                    val oA = if (actualEnum == MostLikelyOutcome.AWAY_WIN) 1.0 else 0.0
+                    val brier = (((item.homeWinProb - oH).pow(2) + (item.drawProb - oD).pow(2) + (item.awayWinProb - oA).pow(2)) * 10_000.0).roundToInt() / 10_000.0
+
+                    dao.settlePrediction(
+                        matchId = item.matchId,
+                        evaluated = true,
+                        outcomeStatus = "SETTLED",
+                        actualOutcome = actualEnum.name,
+                        actualHomeScore = m.homeScore,
+                        actualAwayScore = m.awayScore,
+                        isCorrect = isCorrect,
+                        logLoss = loss,
+                        brierScore = brier,
+                        settledAtEpochMs = nowMs
+                    )
+                    settledCount++
+                }
             }
+            settledCount
         }
-        return settledCount
-    }
 
-    suspend fun insertNotification(item: AppNotificationEntity) {
+    suspend fun insertNotification(item: AppNotificationEntity) = withContext(Dispatchers.IO) {
         dao.insertNotification(item)
     }
 
-    suspend fun exportBackupJson(): String {
+    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
         val matches = dao.getAllMatchesSnapshot()
         val tracker = dao.getSavedPredictionsSnapshot()
-        val gson = GsonBuilder().setPrettyPrinting().create()
-        return gson.toJson(mapOf("exportedAt" to Instant.now().toString(), "matches" to matches, "savedPredictions" to tracker))
+        withContext(Dispatchers.Default) {
+            val gson = GsonBuilder().setPrettyPrinting().create()
+            gson.toJson(mapOf("exportedAt" to Instant.now().toString(), "matches" to matches, "savedPredictions" to tracker))
+        }
     }
 
     private fun parseEvent(ev: EspnEventDto, leagueId: String, nowIso: String, nowMs: Long): MatchEntity? {

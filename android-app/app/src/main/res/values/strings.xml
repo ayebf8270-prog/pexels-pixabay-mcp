@@ -52,4 +52,8 @@
     <string name="insufficient_data">Insufficient historical sample for reliable estimation.</string>
     <string name="notification_channel_name">Football Intelligence Alerts</string>
     <string name="notification_channel_desc">Pre-match predictions, live events, and model evaluations</string>
+    <string name="exceptions_filter">Exceptions</string>
+    <string name="sync_empty_loading">Syncing verified fixtures and model probabilities...</string>
+    <string name="sync_empty_done">No confirmed upcoming fixtures right now. Tap Sync Live Data to refresh.</string>
+    <string name="clear_key_btn">Clear Key</string>
 </resources>

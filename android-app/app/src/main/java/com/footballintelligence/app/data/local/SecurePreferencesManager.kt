@@ -8,62 +8,137 @@ import com.footballintelligence.app.BuildConfig
 
 class SecurePreferencesManager(context: Context) {
 
-    private val prefs: SharedPreferences = run {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "fi_secure_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+    private val appContext = context.applicationContext
+
+    @Volatile
+    private var prefsInstance: SharedPreferences? = null
+
+    @Synchronized
+    private fun getPrefs(): SharedPreferences {
+        prefsInstance?.let { return it }
+        val created = createEncryptedPrefsWithRecovery(appContext)
+        prefsInstance = created
+        return created
     }
 
-    fun getLanguage(): String = prefs.getString("language", "en") ?: "en"
+    private fun createEncryptedPrefsWithRecovery(context: Context): SharedPreferences {
+        fun buildEncrypted(): SharedPreferences {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                context,
+                "fi_secure_prefs",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }
+
+        return runCatching { buildEncrypted() }.getOrElse {
+            // Recover from corrupted Android Keystore / backup restore on OEM devices
+            runCatching {
+                context.deleteSharedPreferences("fi_secure_prefs")
+            }
+            runCatching { buildEncrypted() }.getOrElse {
+                context.getSharedPreferences("fi_prefs_fallback", Context.MODE_PRIVATE)
+            }
+        }
+    }
+
+    @Volatile private var cachedLanguage: String? = null
+    @Volatile private var cachedNotifyMins: Int? = null
+    @Volatile private var cachedRho: Double? = null
+    @Volatile private var cachedVersion: String? = null
+    @Volatile private var cachedFdKey: String? = null
+    @Volatile private var cachedBackendUrl: String? = null
+
+    fun getLanguage(): String {
+        cachedLanguage?.let { return it }
+        val v = runCatching { getPrefs().getString("language", "en") }.getOrNull() ?: "en"
+        cachedLanguage = v
+        return v
+    }
 
     fun setLanguage(lang: String) {
-        prefs.edit().putString("language", lang).apply()
+        cachedLanguage = lang
+        runCatching { getPrefs().edit().putString("language", lang).apply() }
     }
 
-    fun getNotifyMinutesBefore(): Int = prefs.getInt("notify_minutes", 30)
+    fun getNotifyMinutesBefore(): Int {
+        cachedNotifyMins?.let { return it }
+        val v = runCatching { getPrefs().getInt("notify_minutes", 30) }.getOrNull() ?: 30
+        cachedNotifyMins = v
+        return v
+    }
 
     fun setNotifyMinutesBefore(minutes: Int) {
-        prefs.edit().putInt("notify_minutes", minutes).apply()
+        cachedNotifyMins = minutes
+        runCatching { getPrefs().edit().putInt("notify_minutes", minutes).apply() }
     }
 
-    fun getChampionRho(): Double = prefs.getFloat("champion_rho", -0.11f).toDouble()
+    fun getChampionRho(): Double {
+        cachedRho?.let { return it }
+        val v = runCatching { getPrefs().getFloat("champion_rho", -0.11f).toDouble() }.getOrNull() ?: -0.11
+        cachedRho = v
+        return v
+    }
 
     fun setChampionRho(rho: Double) {
-        prefs.edit().putFloat("champion_rho", rho.toFloat()).apply()
+        cachedRho = rho
+        runCatching { getPrefs().edit().putFloat("champion_rho", rho.toFloat()).apply() }
     }
 
-    fun getChampionVersion(): String =
-        prefs.getString("champion_version", "v1.3-dixon-coles-selective")
-            ?: "v1.3-dixon-coles-selective"
+    fun getChampionVersion(): String {
+        cachedVersion?.let { return it }
+        val v = runCatching {
+            getPrefs().getString("champion_version", "v1.3-dixon-coles-selective")
+        }.getOrNull() ?: "v1.3-dixon-coles-selective"
+        cachedVersion = v
+        return v
+    }
 
     fun setChampionVersion(version: String) {
-        prefs.edit().putString("champion_version", version).apply()
+        cachedVersion = version
+        runCatching { getPrefs().edit().putString("champion_version", version).apply() }
     }
 
     fun getFootballDataApiKey(): String {
-        val saved = prefs.getString("football_data_api_key", null)?.trim()
-        if (!saved.isNullOrEmpty()) return saved
-        return BuildConfig.FOOTBALL_DATA_API_KEY.trim()
+        cachedFdKey?.let { return it }
+        val saved = runCatching { getPrefs().getString("football_data_api_key", null)?.trim() }.getOrNull()
+        val resolved = if (!saved.isNullOrEmpty()) saved else BuildConfig.FOOTBALL_DATA_API_KEY.trim()
+        cachedFdKey = resolved
+        return resolved
     }
 
     fun setFootballDataApiKey(apiKey: String) {
-        prefs.edit().putString("football_data_api_key", apiKey.trim()).apply()
+        val clean = apiKey.trim()
+        cachedFdKey = clean
+        runCatching {
+            if (clean.isEmpty()) {
+                getPrefs().edit().remove("football_data_api_key").apply()
+            } else {
+                getPrefs().edit().putString("football_data_api_key", clean).apply()
+            }
+        }
+    }
+
+    fun clearFootballDataApiKey() {
+        cachedFdKey = ""
+        runCatching { getPrefs().edit().remove("football_data_api_key").apply() }
     }
 
     fun getBackendServerUrl(): String {
-        val saved = prefs.getString("backend_server_url", null)?.trim()
-        if (!saved.isNullOrEmpty()) return saved
-        return BuildConfig.FI_BACKEND_URL.trim()
+        cachedBackendUrl?.let { return it }
+        val saved = runCatching { getPrefs().getString("backend_server_url", null)?.trim() }.getOrNull()
+        val resolved = if (!saved.isNullOrEmpty()) saved else BuildConfig.FI_BACKEND_URL.trim()
+        cachedBackendUrl = resolved
+        return resolved
     }
 
     fun setBackendServerUrl(url: String) {
-        prefs.edit().putString("backend_server_url", url.trim()).apply()
+        val clean = url.trim()
+        cachedBackendUrl = clean
+        runCatching { getPrefs().edit().putString("backend_server_url", clean).apply() }
     }
 }

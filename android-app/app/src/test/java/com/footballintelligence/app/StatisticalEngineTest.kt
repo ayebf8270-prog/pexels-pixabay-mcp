@@ -171,4 +171,62 @@ class StatisticalEngineTest {
         assertTrue(pred.homeElo > pred.awayElo)
         assertTrue(pred.homeWinProb > pred.awayWinProb)
     }
+
+    @Test
+    fun batchPredictionMatchesSinglePredictionAndScalesFast() {
+        val teams = (1..20).map { "T$it" }
+        val bigHistory = mutableListOf<EngineMatch>()
+        var idx = 1
+        for (round in 1..4) {
+            for (i in teams.indices) {
+                val j = (i + round) % teams.size
+                if (i == j) continue
+                bigHistory.add(
+                    EngineMatch(
+                        id = "big-$idx",
+                        leagueId = "eng.1",
+                        kickoffEpochMs = 1_700_000_000_000L + idx * 3_600_000L,
+                        status = "completed",
+                        homeTeamId = "eng.1:${teams[i]}",
+                        homeTeamName = "Club ${teams[i]} FC",
+                        awayTeamId = "eng.1:${teams[j]}",
+                        awayTeamName = "Club ${teams[j]} FC",
+                        homeScore = if (i < j) 2 else 1,
+                        awayScore = if (i < j) 0 else 1,
+                        sourceName = "UnitTest",
+                        validationStatus = "verified",
+                        authoritativeStatus = CanonicalFixtureStatus.FINISHED
+                    )
+                )
+                idx++
+            }
+        }
+        // Build ~760 completed matches (10 cycles)
+        val fullHistory = (0 until 10).flatMap { cycle ->
+            bigHistory.mapIndexed { k, m ->
+                m.copy(
+                    id = "c$cycle-${m.id}",
+                    kickoffEpochMs = 1_690_000_000_000L + (cycle * 80L + k) * 3_600_000L
+                )
+            }
+        }
+        val targets = listOf(
+            EngineMatch("t-1", "eng.1", nowMs + 3_600_000L, "scheduled", "eng.1:T1", "Club T1 FC", "eng.1:T19", "Club T19 FC", null, null, "UnitTest", "partial", CanonicalFixtureStatus.SCHEDULED),
+            EngineMatch("t-2", "eng.1", nowMs + 7_200_000L, "timed", "eng.1:T2", "Club T2 FC", "eng.1:T18", "Club T18 FC", null, null, "UnitTest", "partial", CanonicalFixtureStatus.TIMED)
+        )
+        val batch = StatisticalEngine.predictMatchesBatch(targets, fullHistory)
+        assertEquals(2, batch.size)
+        for (i in targets.indices) {
+            val single = StatisticalEngine.predictMatch(targets[i], fullHistory)
+            assertEquals(single.homeWinProb, batch[i].homeWinProb, 1e-6)
+            assertEquals(single.drawProb, batch[i].drawProb, 1e-6)
+            assertEquals(single.awayWinProb, batch[i].awayWinProb, 1e-6)
+        }
+
+        val startNs = System.nanoTime()
+        val suite = StatisticalEngine.evaluateHoldoutSuite(fullHistory, ModelParameters())
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("Expected testCount > 200", suite.testCount > 200)
+        assertTrue("Expected fast O(N) holdout under 3s, was ${elapsedMs}ms", elapsedMs < 3000L)
+    }
 }

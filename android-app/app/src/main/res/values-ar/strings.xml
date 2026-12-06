@@ -52,4 +52,8 @@
     <string name="insufficient_data">بيانات تاريخية غير كافية لتقدير موثوق.</string>
     <string name="notification_channel_name">تنبيهات ذكاء كرة القدم</string>
     <string name="notification_channel_desc">توقعات ما قبل المباراة والأحداث المباشرة وتقييم النماذج</string>
+    <string name="exceptions_filter">الحالات الخاصة</string>
+    <string name="sync_empty_loading">جارٍ جلب المباريات الموثقة وحساب الاحتمالات...</string>
+    <string name="sync_empty_done">لا توجد مباريات قادمة مؤكدة حالياً. اضغط على تحديث البيانات لإعادة الفحص.</string>
+    <string name="clear_key_btn">مسح المفتاح</string>
 </resources>

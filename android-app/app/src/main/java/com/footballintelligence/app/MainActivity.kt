@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,6 +37,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -203,8 +205,14 @@ fun FootballIntelligenceApp(state: FootballUiState, vm: FootballViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(16.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
+            if (state.isSyncing) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
             if (state.syncError != null) {
                 Text(
                     text = state.syncError,
@@ -287,7 +295,7 @@ private fun DashboardTab(state: FootballUiState, vm: FootballViewModel) {
                 )
             }
         }
-        if (state.livePredictions.isNotEmpty()) {
+            if (state.livePredictions.isNotEmpty()) {
             item {
                 Text(
                     text = stringResource(R.string.live_matches),
@@ -296,7 +304,7 @@ private fun DashboardTab(state: FootballUiState, vm: FootballViewModel) {
                     color = Color(0xFFEF4444)
                 )
             }
-            items(state.livePredictions) { livePred ->
+            items(state.livePredictions, key = { "live-${it.matchId}" }) { livePred ->
                 PredictionCard(livePred, isArabic)
             }
         }
@@ -307,8 +315,21 @@ private fun DashboardTab(state: FootballUiState, vm: FootballViewModel) {
                 fontWeight = FontWeight.Bold
             )
         }
-        items(state.predictions.take(12)) { pred ->
-            PredictionCard(pred, isArabic)
+        if (state.predictions.isEmpty()) {
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Text(
+                        text = stringResource(if (state.isSyncing) R.string.sync_empty_loading else R.string.sync_empty_done),
+                        modifier = Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF94A3B8)
+                    )
+                }
+            }
+        } else {
+            items(state.predictions.take(12), key = { it.matchId }) { pred ->
+                PredictionCard(pred, isArabic)
+            }
         }
     }
 }
@@ -317,8 +338,8 @@ private fun DashboardTab(state: FootballUiState, vm: FootballViewModel) {
 private fun MatchesTab(state: FootballUiState) {
     val isArabic = state.language == "ar"
     var filter by remember { mutableStateOf("UPCOMING") }
-    val nowMs = System.currentTimeMillis()
-    val filtered = remember(state.matches, filter) {
+    val nowMs = remember(state.matches) { System.currentTimeMillis() }
+    val filtered = remember(state.matches, filter, nowMs) {
         when (filter) {
             "LIVE" -> state.matches.filter { StatisticalEngine.isConfirmedLiveFixture(it.toEngineMatch(), nowMs) }
             "FINISHED" -> state.matches.filter { StatisticalEngine.isCompletedVerifiedFixture(it.toEngineMatch()) }
@@ -335,16 +356,21 @@ private fun MatchesTab(state: FootballUiState) {
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(selected = filter == "UPCOMING", onClick = { filter = "UPCOMING" }, label = { Text(stringResource(R.string.upcoming_fixtures), maxLines = 1) })
-            FilterChip(selected = filter == "LIVE", onClick = { filter = "LIVE" }, label = { Text(stringResource(R.string.live_matches), maxLines = 1) })
-            FilterChip(selected = filter == "FINISHED", onClick = { filter = "FINISHED" }, label = { Text(stringResource(R.string.completed_matches), maxLines = 1) })
-            FilterChip(selected = filter == "EXCEPTIONS", onClick = { filter = "EXCEPTIONS" }, label = { Text("!", maxLines = 1) })
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(selected = filter == "UPCOMING", onClick = { filter = "UPCOMING" }, label = { Text(stringResource(R.string.upcoming_fixtures), maxLines = 1, softWrap = false) })
+            FilterChip(selected = filter == "LIVE", onClick = { filter = "LIVE" }, label = { Text(stringResource(R.string.live_matches), maxLines = 1, softWrap = false) })
+            FilterChip(selected = filter == "FINISHED", onClick = { filter = "FINISHED" }, label = { Text(stringResource(R.string.completed_matches), maxLines = 1, softWrap = false) })
+            FilterChip(selected = filter == "EXCEPTIONS", onClick = { filter = "EXCEPTIONS" }, label = { Text(stringResource(R.string.exceptions_filter), maxLines = 1, softWrap = false) })
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(filtered.take(60)) { m ->
-                val canonical = StatisticalEngine.validateFixtureStatus(m.toEngineMatch(), nowMs)
+            items(filtered.take(60), key = { it.id }) { m ->
+                val canonical = remember(m.id, m.status, m.authoritativeStatus, nowMs) {
+                    StatisticalEngine.validateFixtureStatus(m.toEngineMatch(), nowMs)
+                }
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -444,7 +470,7 @@ private fun PredictionsTab(state: FootballUiState, vm: FootballViewModel) {
                 }
             }
         }
-        items(state.predictions.drop(1).take(15)) { p ->
+        items(state.predictions.drop(1).take(15), key = { it.matchId }) { p ->
             PredictionCard(p, isArabic)
         }
     }
@@ -523,7 +549,7 @@ private fun AnalyticsTab(state: FootballUiState, vm: FootballViewModel) {
                 }
             }
         }
-        items(state.savedPredictions.take(15)) { rec ->
+        items(state.savedPredictions.take(15), key = { "saved-${it.matchId}" }) { rec ->
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -560,18 +586,36 @@ private fun SettingsTab(state: FootballUiState, vm: FootballViewModel) {
     ) {
         Text(stringResource(R.string.language_setting), fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.setLanguage("en") }) {
-                Text(stringResource(R.string.lang_english))
+            if (state.language == "en") {
+                Button(onClick = { vm.setLanguage("en") }) {
+                    Text(stringResource(R.string.lang_english))
+                }
+            } else {
+                OutlinedButton(onClick = { vm.setLanguage("en") }) {
+                    Text(stringResource(R.string.lang_english))
+                }
             }
-            OutlinedButton(onClick = { vm.setLanguage("ar") }) {
-                Text(stringResource(R.string.lang_arabic))
+            if (state.language == "ar") {
+                Button(onClick = { vm.setLanguage("ar") }) {
+                    Text(stringResource(R.string.lang_arabic))
+                }
+            } else {
+                OutlinedButton(onClick = { vm.setLanguage("ar") }) {
+                    Text(stringResource(R.string.lang_arabic))
+                }
             }
         }
         Text("${stringResource(R.string.notify_timing)}: ${state.notifyMinutesBefore} ${stringResource(R.string.minutes_before)}")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(15, 30, 60).forEach { mins ->
-                OutlinedButton(onClick = { vm.setNotifyMinutes(mins) }) {
-                    Text("${mins}m")
+                if (state.notifyMinutesBefore == mins) {
+                    Button(onClick = { vm.setNotifyMinutes(mins) }) {
+                        Text("${mins}m")
+                    }
+                } else {
+                    OutlinedButton(onClick = { vm.setNotifyMinutes(mins) }) {
+                        Text("${mins}m")
+                    }
                 }
             }
         }
@@ -600,13 +644,29 @@ private fun SettingsTab(state: FootballUiState, vm: FootballViewModel) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        Button(
-            onClick = {
-                vm.saveApiConfig(fdKeyInput, serverUrlInput)
-                fdKeyInput = ""
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = {
+                    val keyToSave = fdKeyInput
+                    val urlToSave = serverUrlInput
+                    fdKeyInput = ""
+                    vm.saveApiConfig(keyToSave, urlToSave)
+                }
+            ) {
+                Text(stringResource(R.string.save_keys_btn))
             }
-        ) {
-            Text(stringResource(R.string.save_keys_btn))
+            if (state.hasFootballDataKey) {
+                OutlinedButton(onClick = { vm.clearFootballDataKey() }) {
+                    Text(stringResource(R.string.clear_key_btn))
+                }
+            }
+        }
+        state.saveStatusMessage?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF34D399)
+            )
         }
 
         HorizontalDivider()
