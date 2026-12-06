@@ -106,12 +106,14 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
     private val challengerFlow = MutableStateFlow<String?>(null)
     private val saveStatusFlow = MutableStateFlow<String?>(null)
 
+    private val matchesFlow = repo.observeMatches().distinctUntilChanged()
+
     /**
      * Heavy ML / Poisson / Holdout computations run strictly on Dispatchers.Default and are
-     * completely decoupled from lightweight UI flag emissions (e.g. isSyncing / button taps).
+     * completely decoupled from lightweight UI flag emissions and live match score updates.
      */
     private val analyticsStateFlow: StateFlow<AnalyticsSnapshot> = combine(
-        repo.observeMatches().distinctUntilChanged(),
+        matchesFlow,
         championParamsFlow
     ) { matches, params ->
         matches to params
@@ -149,13 +151,29 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    val uiState: StateFlow<FootballUiState> = combine(
-        analyticsStateFlow,
+    private val dbFeedsFlow = combine(
+        matchesFlow,
         repo.observeStandings().distinctUntilChanged(),
         repo.observeNotifications().distinctUntilChanged(),
-        repo.observeSavedPredictions().distinctUntilChanged(),
+        repo.observeSavedPredictions().distinctUntilChanged()
+    ) { matches, standings, notifications, savedPredictions ->
+        listOf(matches, standings, notifications, savedPredictions)
+    }
+
+    val uiState: StateFlow<FootballUiState> = combine(
+        analyticsStateFlow,
+        dbFeedsFlow,
         controlStateFlow
-    ) { analytics, standings, notifications, savedPredictions, controls ->
+    ) { analytics, feeds, controls ->
+        @Suppress("UNCHECKED_CAST")
+        val liveMatches = feeds[0] as List<MatchEntity>
+        @Suppress("UNCHECKED_CAST")
+        val standings = feeds[1] as List<StandingEntity>
+        @Suppress("UNCHECKED_CAST")
+        val notifications = feeds[2] as List<AppNotificationEntity>
+        @Suppress("UNCHECKED_CAST")
+        val savedPredictions = feeds[3] as List<SavedPredictionEntity>
+
         FootballUiState(
             isSyncing = controls.isSyncing,
             syncError = controls.syncError,
@@ -163,7 +181,7 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
             notifyMinutesBefore = controls.notifyMinutesBefore,
             hasFootballDataKey = controls.hasFootballDataKey,
             backendServerUrl = controls.backendServerUrl,
-            matches = analytics.matches,
+            matches = liveMatches,
             standings = standings,
             predictions = analytics.predictions,
             livePredictions = analytics.livePredictions,

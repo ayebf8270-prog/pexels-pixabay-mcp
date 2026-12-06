@@ -91,25 +91,74 @@ class FootballRepository(
             val todayUtc = LocalDate.now(ZoneOffset.UTC)
             val scoreboardDates = (-2L..2L).map { todayUtc.plusDays(it).format(dateFormatter) }
 
-            fun upsertIncomingEspn(incoming: MatchEntity) {
+            fun upsertIncomingEspn(incoming: MatchEntity, protectLiveFromStaleSchedule: Boolean = false) {
                 registerCanonicalTeam(incoming.leagueId, incoming.homeTeamId, incoming.homeTeamName)
                 registerCanonicalTeam(incoming.leagueId, incoming.awayTeamId, incoming.awayTeamName)
                 val prev = existingMap[incoming.id]
-                if (prev == null || !(prev.status == "completed" && prev.validationStatus == "dual_verified")) {
+                if (prev == null) {
                     existingMap[incoming.id] = incoming
-                    if (prev == null) indexExistingMatch(incoming)
+                    indexExistingMatch(incoming)
+                    return
+                }
+                if (prev.status == "completed" && prev.validationStatus == "dual_verified") {
+                    return
+                }
+                if (protectLiveFromStaleSchedule) {
+                    val prevAuth = prev.authoritativeStatus
+                    val inAuth = incoming.authoritativeStatus
+                    // Never allow delayed team-schedule endpoint to downgrade LIVE/FINISHED status or scores
+                    if (prevAuth == "FINISHED" && inAuth != "FINISHED") return
+                    if (prevAuth == "LIVE" && inAuth != "LIVE" && inAuth != "FINISHED") return
+                    if (prevAuth == "LIVE" && inAuth == "LIVE") {
+                        val prevTotal = (prev.homeScore ?: 0) + (prev.awayScore ?: 0)
+                        val inTotal = (incoming.homeScore ?: 0) + (incoming.awayScore ?: 0)
+                        if (prevTotal > inTotal) return
+                    }
+                }
+                val merged = incoming.copy(
+                    homeHalfScore = incoming.homeHalfScore ?: prev.homeHalfScore,
+                    awayHalfScore = incoming.awayHalfScore ?: prev.awayHalfScore,
+                    sourceName = if (prev.sourceName.contains("Football-Data") && !incoming.sourceName.contains("Football-Data")) {
+                        "${incoming.sourceName} + Football-Data.org"
+                    } else {
+                        incoming.sourceName
+                    }
+                )
+                existingMap[incoming.id] = merged
+            }
+
+            var espnNetworkSuccesses = 0
+
+            // STAGE 0: Real-time live scoreboard (no ?dates= query + cache-buster) -> <1s live score update
+            coroutineScope {
+                val liveBoards = trackedLeagues.map { league ->
+                    async {
+                        league to runCatching {
+                            api.getScoreboard(league, dates = null, cacheBuster = nowMs)
+                        }.getOrNull()
+                    }
+                }.awaitAll()
+
+                for ((league, sb) in liveBoards) {
+                    if (sb != null) espnNetworkSuccesses++
+                    sb?.events?.forEach { ev ->
+                        parseEvent(ev, league, nowIso, nowMs)?.let { upsertIncomingEspn(it, protectLiveFromStaleSchedule = false) }
+                    }
                 }
             }
 
-            // STAGE 1: Fast Parallel First Paint (Scoreboards + Standings across all 6 leagues)
-            val leagueTeamIds = HashMap<String, List<String>>()
-            var espnNetworkSuccesses = 0
+            val stage0Deduped = withContext(Dispatchers.Default) {
+                deduplicateAndValidate(existingMap.values.toList(), nowMs, canonicalTeamLookup)
+            }
+            if (stage0Deduped.isNotEmpty()) dao.upsertMatches(stage0Deduped)
 
+            // STAGE 1: 5-day Scoreboard Window + Standings across all 6 leagues
+            val leagueTeamIds = HashMap<String, List<String>>()
             coroutineScope {
                 val leagueJobs = trackedLeagues.map { league ->
                     async {
                         val sbList = scoreboardDates.map { dateStr ->
-                            async { runCatching { api.getScoreboard(league, dateStr) }.getOrNull() }
+                            async { runCatching { api.getScoreboard(league, dateStr, cacheBuster = nowMs) }.getOrNull() }
                         }.awaitAll()
                         val st = async { runCatching { api.getStandings(league) }.getOrNull() }.await()
                         Triple(league, sbList, st)
@@ -121,7 +170,7 @@ class FootballRepository(
                     sbList.forEach { sb ->
                         if (sb != null) espnNetworkSuccesses++
                         sb?.events?.forEach { ev ->
-                            parseEvent(ev, league, nowIso, nowMs)?.let(::upsertIncomingEspn)
+                            parseEvent(ev, league, nowIso, nowMs)?.let { upsertIncomingEspn(it, protectLiveFromStaleSchedule = false) }
                         }
                     }
 
@@ -181,7 +230,7 @@ class FootballRepository(
                         val ex = fdAttempt.exceptionOrNull()
                         if (ex is HttpException && (ex.code() == 400 || ex.code() == 401 || ex.code() == 403)) {
                             fdWarning = "Football-Data API key rejected (HTTP ${ex.code()}). Using ESPN public feed."
-                            break // Stop hammering FD with invalid token
+                            break
                         } else if (ex is HttpException && ex.code() == 429) {
                             fdWarning = "Football-Data rate limit reached (HTTP 429). Partial sync applied."
                             break
@@ -191,7 +240,7 @@ class FootballRepository(
                 }
             }
 
-            // Publish Stage 1 immediately so the UI populates in ~1-2 seconds!
+            // Publish Stage 1 immediately
             val stage1Deduped = withContext(Dispatchers.Default) {
                 deduplicateAndValidate(existingMap.values.toList(), nowMs, canonicalTeamLookup)
             }
@@ -202,7 +251,7 @@ class FootballRepository(
                 throw IllegalStateException("Network unavailable or API requests failed. Check connection / API key.")
             }
 
-            // STAGE 2: Full Season Team Schedules for Elo & Dixon-Coles depth (bounded concurrent batches)
+            // STAGE 2: Full Season Team Schedules for Elo & Dixon-Coles depth (protected against stale live scores)
             for (league in trackedLeagues) {
                 currentCoroutineContext().ensureActive()
                 val teamIds = leagueTeamIds[league].orEmpty()
@@ -214,7 +263,9 @@ class FootballRepository(
                         }.awaitAll()
                         responses.forEach { sched ->
                             sched?.events?.forEach { ev ->
-                                parseEvent(ev, league, nowIso, nowMs)?.let(::upsertIncomingEspn)
+                                parseEvent(ev, league, nowIso, nowMs)?.let {
+                                    upsertIncomingEspn(it, protectLiveFromStaleSchedule = true)
+                                }
                             }
                         }
                     }
@@ -237,16 +288,17 @@ class FootballRepository(
         canonicalTeamLookup: Map<String, String>
     ): List<MatchEntity> {
         val byKey = LinkedHashMap<String, MatchEntity>(raw.size)
-        // Bucket index ("leagueId:timeBucket") -> keys in byKey for O(1) duplicate detection
         val bucketMap = HashMap<String, MutableList<String>>(raw.size)
 
         fun priority(m: MatchEntity): Int {
             var s = 0
-            if (!m.id.includesFd()) s += 10
+            if (!m.id.includesFd()) s += 6
             if (m.validationStatus == "dual_verified") s += 15
-            if (m.authoritativeStatus == "FINISHED") s += 8
-            else if (m.authoritativeStatus == "LIVE") s += 6
-            else if (m.authoritativeStatus == "TIMED" || m.authoritativeStatus == "SCHEDULED") s += 4
+            when (m.authoritativeStatus) {
+                "FINISHED" -> s += 20
+                "LIVE" -> s += 12 + minOf(6, (m.homeScore ?: 0) + (m.awayScore ?: 0))
+                "TIMED", "SCHEDULED" -> s += 4
+            }
             return s
         }
 
@@ -294,7 +346,14 @@ class FootballRepository(
                 val prev = byKey.getValue(matchedKey)
                 val winner = if (priority(cleaned) >= priority(prev)) cleaned else prev
                 val other = if (winner === cleaned) prev else cleaned
+
+                // For LIVE matches, never lose non-zero scores from the secondary record
+                val useOtherScore = (winner.authoritativeStatus == "LIVE" && other.authoritativeStatus == "LIVE") &&
+                    ((other.homeScore ?: -1) + (other.awayScore ?: -1)) > ((winner.homeScore ?: -1) + (winner.awayScore ?: -1))
+
                 byKey[matchedKey] = winner.copy(
+                    homeScore = if (useOtherScore) other.homeScore else (winner.homeScore ?: other.homeScore),
+                    awayScore = if (useOtherScore) other.awayScore else (winner.awayScore ?: other.awayScore),
                     homeHalfScore = winner.homeHalfScore ?: other.homeHalfScore,
                     awayHalfScore = winner.awayHalfScore ?: other.awayHalfScore
                 )
@@ -372,15 +431,34 @@ class FootballRepository(
 
         if (matchedKey != null) {
             val prev = map[matchedKey] ?: return
-            val upgradeStatus = canonicalFd == CanonicalFixtureStatus.FINISHED ||
+            val upgradeToFinishedOrVoid = canonicalFd == CanonicalFixtureStatus.FINISHED ||
                 canonicalFd == CanonicalFixtureStatus.POSTPONED ||
                 canonicalFd == CanonicalFixtureStatus.CANCELLED ||
                 canonicalFd == CanonicalFixtureStatus.ABANDONED
+            val upgradeToLive = canonicalFd == CanonicalFixtureStatus.LIVE &&
+                prev.authoritativeStatus != "FINISHED" &&
+                prev.authoritativeStatus != "LIVE"
+            val shouldUpgradeStatus = (upgradeToFinishedOrVoid && prev.status != "completed") || upgradeToLive
+
+            val (resolvedHomeScore, resolvedAwayScore) = when {
+                canonicalFd == CanonicalFixtureStatus.FINISHED && ftH != null && ftA != null -> ftH to ftA
+                canonicalFd == CanonicalFixtureStatus.LIVE && ftH != null && ftA != null -> {
+                    val prevSum = (prev.homeScore ?: -1) + (prev.awayScore ?: -1)
+                    val fdSum = ftH + ftA
+                    if (prev.homeScore == null || prev.awayScore == null || fdSum > prevSum) {
+                        ftH to ftA
+                    } else {
+                        prev.homeScore to prev.awayScore
+                    }
+                }
+                else -> prev.homeScore to prev.awayScore
+            }
+
             map[matchedKey] = prev.copy(
-                status = if (upgradeStatus && prev.status != "completed") fdStatus else prev.status,
-                authoritativeStatus = if (upgradeStatus && prev.authoritativeStatus != "FINISHED") canonicalFd.name else prev.authoritativeStatus,
-                homeScore = prev.homeScore ?: if (canonicalFd == CanonicalFixtureStatus.FINISHED || canonicalFd == CanonicalFixtureStatus.LIVE) ftH else null,
-                awayScore = prev.awayScore ?: if (canonicalFd == CanonicalFixtureStatus.FINISHED || canonicalFd == CanonicalFixtureStatus.LIVE) ftA else null,
+                status = if (shouldUpgradeStatus) fdStatus else prev.status,
+                authoritativeStatus = if (shouldUpgradeStatus) canonicalFd.name else prev.authoritativeStatus,
+                homeScore = resolvedHomeScore,
+                awayScore = resolvedAwayScore,
                 homeHalfScore = htH ?: prev.homeHalfScore,
                 awayHalfScore = htA ?: prev.awayHalfScore,
                 sourceName = if (prev.sourceName.contains("Football-Data")) prev.sourceName else "${prev.sourceName} + Football-Data.org",
@@ -575,8 +653,12 @@ class FootballRepository(
             if (canonicalStatus != CanonicalFixtureStatus.FINISHED && canonicalStatus != CanonicalFixtureStatus.LIVE) return null
             if (raw == null || raw.isJsonNull) return null
             return runCatching {
-                if (raw.isJsonObject) raw.asJsonObject.get("value")?.asInt
-                else raw.asString.toDouble().toInt()
+                if (raw.isJsonObject) {
+                    val obj = raw.asJsonObject
+                    obj.get("value")?.asInt ?: obj.get("displayValue")?.asString?.toDoubleOrNull()?.toInt()
+                } else {
+                    raw.asString.toDouble().toInt()
+                }
             }.getOrNull()
         }
 

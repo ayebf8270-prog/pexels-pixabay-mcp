@@ -55,7 +55,8 @@ class SecurePreferencesManager(context: Context) {
 
     fun getLanguage(): String {
         cachedLanguage?.let { return it }
-        val v = runCatching { getPrefs().getString("language", "en") }.getOrNull() ?: "en"
+        val defaultLang = if (java.util.Locale.getDefault().language == "ar") "ar" else "en"
+        val v = runCatching { getPrefs().getString("language", defaultLang) }.getOrNull() ?: defaultLang
         cachedLanguage = v
         return v
     }

@@ -152,7 +152,7 @@ fun FootballIntelligenceApp(state: FootballUiState, vm: FootballViewModel) {
             TopAppBar(
                 title = { Text(stringResource(R.string.app_name), fontWeight = FontWeight.Bold) },
                 actions = {
-                    IconButton(onClick = { vm.syncNow() }, enabled = !state.isSyncing) {
+                    IconButton(onClick = { vm.syncNow(forceRestart = true) }, enabled = !state.isSyncing) {
                         if (state.isSyncing) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
@@ -266,7 +266,7 @@ private fun DashboardTab(state: FootballUiState, vm: FootballViewModel) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
-                    onClick = { vm.syncNow() },
+                    onClick = { vm.syncNow(forceRestart = true) },
                     enabled = !state.isSyncing,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -368,7 +368,7 @@ private fun MatchesTab(state: FootballUiState) {
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(filtered.take(60), key = { it.id }) { m ->
-                val canonical = remember(m.id, m.status, m.authoritativeStatus, nowMs) {
+                val canonical = remember(m.id, m.status, m.authoritativeStatus, m.homeScore, m.awayScore, nowMs) {
                     StatisticalEngine.validateFixtureStatus(m.toEngineMatch(), nowMs)
                 }
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {

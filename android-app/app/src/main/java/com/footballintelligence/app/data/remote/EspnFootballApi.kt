@@ -79,7 +79,8 @@ interface EspnFootballApi {
     @GET("apis/site/v2/sports/soccer/{league}/scoreboard")
     suspend fun getScoreboard(
         @Path("league") league: String,
-        @Query("dates") dates: String? = null
+        @Query("dates") dates: String? = null,
+        @Query("_cb") cacheBuster: Long? = null
     ): EspnScoreboardResponse
 
     @GET("apis/v2/sports/soccer/{league}/standings")
@@ -98,6 +99,13 @@ interface EspnFootballApi {
             val client = OkHttpClient.Builder()
                 .connectTimeout(12, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
+                .addInterceptor { chain ->
+                    val req = chain.request().newBuilder()
+                        .header("Cache-Control", "no-cache, no-store")
+                        .header("Pragma", "no-cache")
+                        .build()
+                    chain.proceed(req)
+                }
                 .build()
 
             return Retrofit.Builder()
