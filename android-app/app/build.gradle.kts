@@ -73,6 +73,12 @@ android {
         buildConfig = true
     }
 
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = true
+        error += setOf("HardcodedText", "MissingTranslation")
+    }
+
     testOptions {
         unitTests {
             isIncludeAndroidResources = true

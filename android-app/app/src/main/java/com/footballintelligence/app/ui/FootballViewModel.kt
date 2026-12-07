@@ -10,6 +10,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.footballintelligence.app.R
 import com.footballintelligence.app.data.local.AppNotificationEntity
 import com.footballintelligence.app.data.local.FootballDatabase
 import com.footballintelligence.app.data.local.MatchEntity
@@ -42,11 +43,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class FootballUiState(
     val isSyncing: Boolean = false,
-    val syncError: String? = null,
+    val syncError: UiMessage? = null,
     val language: String = "en",
     val notifyMinutesBefore: Int = 30,
     val hasFootballDataKey: Boolean = false,
@@ -60,9 +62,9 @@ data class FootballUiState(
     val baselineSummary: EvaluationSummary = EvaluationSummary("v1.0-poisson-base", 0, 0.0, 0.0, 0.0),
     val splitReport: SplitEvaluationReport? = null,
     val notifications: List<AppNotificationEntity> = emptyList(),
-    val lastExportPreview: String? = null,
-    val challengerStatus: String? = null,
-    val saveStatusMessage: String? = null
+    val lastExportPreview: UiMessage? = null,
+    val challengerStatus: UiMessage? = null,
+    val saveStatusMessage: UiMessage? = null
 )
 
 private data class AnalyticsSnapshot(
@@ -76,14 +78,14 @@ private data class AnalyticsSnapshot(
 
 private data class UiControlState(
     val isSyncing: Boolean,
-    val syncError: String?,
+    val syncError: UiMessage?,
     val language: String,
     val notifyMinutesBefore: Int,
     val hasFootballDataKey: Boolean,
     val backendServerUrl: String,
-    val lastExportPreview: String?,
-    val challengerStatus: String?,
-    val saveStatusMessage: String?
+    val lastExportPreview: UiMessage?,
+    val challengerStatus: UiMessage?,
+    val saveStatusMessage: UiMessage?
 )
 
 class FootballViewModel(application: Application) : AndroidViewModel(application) {
@@ -98,23 +100,19 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
     private var syncJob: Job? = null
 
     private val syncingFlow = MutableStateFlow(false)
-    private val errorFlow = MutableStateFlow<String?>(null)
-    private val langFlow = MutableStateFlow("en")
+    private val errorFlow = MutableStateFlow<UiMessage?>(null)
+    private val langFlow = MutableStateFlow(resolveActiveAppLanguage())
     private val notifyMinsFlow = MutableStateFlow(30)
     private val hasKeyFlow = MutableStateFlow(false)
     private val backendUrlFlow = MutableStateFlow("")
     private val championParamsFlow = MutableStateFlow(ModelParameters())
-    private val exportFlow = MutableStateFlow<String?>(null)
-    private val challengerFlow = MutableStateFlow<String?>(null)
-    private val saveStatusFlow = MutableStateFlow<String?>(null)
+    private val exportFlow = MutableStateFlow<UiMessage?>(null)
+    private val challengerFlow = MutableStateFlow<UiMessage?>(null)
+    private val saveStatusFlow = MutableStateFlow<UiMessage?>(null)
 
     private val matchesFlow = repo.observeMatches().distinctUntilChanged()
     private val standingsFlow = repo.observeStandings().distinctUntilChanged()
 
-    /**
-     * Heavy ML / Poisson / Holdout computations run strictly on Dispatchers.Default and are
-     * completely decoupled from lightweight UI flag emissions and live match score updates.
-     */
     private val analyticsStateFlow: StateFlow<AnalyticsSnapshot> = combine(
         matchesFlow,
         standingsFlow,
@@ -144,14 +142,14 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
     ) { values ->
         UiControlState(
             isSyncing = values[0] as Boolean,
-            syncError = values[1] as String?,
+            syncError = values[1] as UiMessage?,
             language = values[2] as String,
             notifyMinutesBefore = values[3] as Int,
             hasFootballDataKey = values[4] as Boolean,
             backendServerUrl = values[5] as String,
-            lastExportPreview = values[6] as String?,
-            challengerStatus = values[7] as String?,
-            saveStatusMessage = values[8] as String?
+            lastExportPreview = values[6] as UiMessage?,
+            challengerStatus = values[7] as UiMessage?,
+            saveStatusMessage = values[8] as UiMessage?
         )
     }
 
@@ -206,7 +204,6 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            val lang = prefs.getLanguage()
             val mins = prefs.getNotifyMinutesBefore()
             val hasKey = prefs.getFootballDataApiKey().isNotBlank()
             val url = prefs.getBackendServerUrl()
@@ -220,7 +217,7 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
                 ModelParameters(version = storedVersion, rho = prefs.getChampionRho())
             }
 
-            langFlow.value = lang
+            langFlow.value = resolveActiveAppLanguage()
             notifyMinsFlow.value = mins
             hasKeyFlow.value = hasKey
             backendUrlFlow.value = url
@@ -229,6 +226,16 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
             scheduleBackgroundSync()
             syncNow(forceRestart = false)
         }
+    }
+
+    private fun resolveActiveAppLanguage(): String {
+        val appLocales = AppCompatDelegate.getApplicationLocales()
+        val tag = if (!appLocales.isEmpty) {
+            appLocales[0]?.language
+        } else {
+            Locale.getDefault().language
+        }
+        return if (tag == "ar") "ar" else "en"
     }
 
     private fun computeAnalyticsSnapshot(
@@ -317,13 +324,17 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
                 if (res.isFailure) {
                     val cause = res.exceptionOrNull()
                     if (cause is CancellationException) throw cause
-                    errorFlow.value = cause?.message ?: "Sync error"
+                    val msg = cause?.message
+                    errorFlow.value = if (!msg.isNullOrBlank()) {
+                        UiMessage.Raw(msg)
+                    } else {
+                        UiMessage.Resource(R.string.msg_sync_error)
+                    }
                 } else {
                     val summary = res.getOrNull()
                     if (summary?.warningMessage != null) {
-                        errorFlow.value = summary.warningMessage
+                        errorFlow.value = UiMessage.Raw(summary.warningMessage)
                     }
-                    // Auto-snapshot upcoming predictions strictly prior to kickoff (immutable insert-if-absent)
                     val nowMs = System.currentTimeMillis()
                     val matches = db.footballDao().getAllMatchesSnapshot().map { it.toEngineMatch() }
                     val engineStandings = standingsFlow.first().map { it.toEngineStanding() }
@@ -343,7 +354,12 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                errorFlow.value = t.message ?: "Unexpected sync failure"
+                val msg = t.message
+                errorFlow.value = if (!msg.isNullOrBlank()) {
+                    UiMessage.Raw(msg)
+                } else {
+                    UiMessage.Resource(R.string.msg_unexpected_sync_failure)
+                }
             } finally {
                 syncingFlow.value = false
             }
@@ -351,12 +367,9 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setLanguage(lang: String) {
-        langFlow.value = lang
-        viewModelScope.launch(Dispatchers.IO) {
-            prefs.setLanguage(lang)
-        }
-        val locales = LocaleListCompat.forLanguageTags(lang)
-        AppCompatDelegate.setApplicationLocales(locales)
+        val tag = if (lang == "ar") "ar" else "en"
+        langFlow.value = tag
+        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
     }
 
     fun setNotifyMinutes(mins: Int) {
@@ -379,11 +392,7 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
             val configured = prefs.getFootballDataApiKey().isNotBlank()
             hasKeyFlow.value = configured
             backendUrlFlow.value = prefs.getBackendServerUrl()
-            saveStatusFlow.value = if (langFlow.value == "ar") {
-                "تم حفظ الإعدادات مشفرةً؛ جارٍ التحديث في الخلفية..."
-            } else {
-                "Encrypted keys saved; syncing sources..."
-            }
+            saveStatusFlow.value = UiMessage.Resource(R.string.msg_keys_saved)
             syncNow(forceRestart = true)
         }
     }
@@ -392,11 +401,7 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             prefs.clearFootballDataApiKey()
             hasKeyFlow.value = prefs.getFootballDataApiKey().isNotBlank()
-            saveStatusFlow.value = if (langFlow.value == "ar") {
-                "تم مسح مفتاح Football-Data؛ سيتم الاعتماد على مصدر ESPN العام."
-            } else {
-                "Football-Data key cleared; using ESPN public feed."
-            }
+            saveStatusFlow.value = UiMessage.Resource(R.string.msg_key_cleared)
             syncNow(forceRestart = true)
         }
     }
@@ -404,23 +409,21 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
     fun savePrediction(pred: PredictionOutput) {
         viewModelScope.launch(Dispatchers.IO) {
             val saved = repo.savePrediction(pred)
-            saveStatusFlow.value = if (saved) {
-                if (langFlow.value == "ar") "تم تثبيت التوقع قبل الانطلاق" else "Locked pre-kickoff prediction"
-            } else {
-                if (langFlow.value == "ar") "التوقع محفوظ مسبقاً أو بدأت المباراة" else "Prediction already locked or match started"
-            }
+            saveStatusFlow.value = UiMessage.Resource(
+                if (saved) R.string.msg_prediction_locked else R.string.msg_prediction_already_locked
+            )
         }
     }
 
     fun runChallengerEvaluation() {
         viewModelScope.launch(Dispatchers.Default) {
-            challengerFlow.value = if (langFlow.value == "ar") "جارٍ تقييم الاختبار المعزول..." else "Running strict holdout audit..."
+            challengerFlow.value = UiMessage.Resource(R.string.msg_challenger_running)
             val completed = db.footballDao().getAllMatchesSnapshot()
                 .map { it.toEngineMatch() }
                 .filter { StatisticalEngine.isCompletedVerifiedFixture(it) }
                 .sortedBy { it.kickoffEpochMs }
             if (completed.size < 30) {
-                challengerFlow.value = "Need at least 30 verified matches for strict Train/Val/Test check."
+                challengerFlow.value = UiMessage.Resource(R.string.msg_challenger_need_30)
                 return@launch
             }
             val current = championParamsFlow.value
@@ -439,9 +442,15 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
                 prefs.setChampionRho(candidate.rho)
                 prefs.setChampionVersion(candidate.version)
                 championParamsFlow.value = candidate
-                challengerFlow.value = "Promoted ${candidate.version} (Test LogLoss ${candSplit.championModel.logLoss})"
+                challengerFlow.value = UiMessage.Resource(
+                    R.string.msg_challenger_promoted,
+                    listOf(candidate.version, candSplit.championModel.logLoss.toString())
+                )
             } else {
-                challengerFlow.value = "Retained ${current.version} (Test LogLoss ${currentSplit.championModel.logLoss})"
+                challengerFlow.value = UiMessage.Resource(
+                    R.string.msg_challenger_retained,
+                    listOf(current.version, currentSplit.championModel.logLoss.toString())
+                )
             }
         }
     }
@@ -449,7 +458,7 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
     fun exportBackup() {
         viewModelScope.launch(Dispatchers.IO) {
             val json = repo.exportBackupJson()
-            exportFlow.value = "Exported ${json.length} chars JSON backup cleanly."
+            exportFlow.value = UiMessage.Resource(R.string.msg_export_done, listOf(json.length))
         }
     }
 }

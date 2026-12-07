@@ -26,6 +26,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.footballintelligence.app.R
 import com.footballintelligence.app.ui.FootballUiState
+import com.footballintelligence.app.ui.resolve
 
 @Composable
 fun SettingsTab(
@@ -69,11 +70,11 @@ fun SettingsTab(
             listOf(15, 30, 60).forEach { mins ->
                 if (state.notifyMinutesBefore == mins) {
                     Button(onClick = { onSetNotifyMinutes(mins) }) {
-                        Text("${mins}m")
+                        Text(stringResource(R.string.minutes_chip, mins))
                     }
                 } else {
                     OutlinedButton(onClick = { onSetNotifyMinutes(mins) }) {
-                        Text("${mins}m")
+                        Text(stringResource(R.string.minutes_chip, mins))
                     }
                 }
             }
@@ -99,7 +100,7 @@ fun SettingsTab(
         OutlinedTextField(
             value = serverUrlInput,
             onValueChange = { serverUrlInput = it },
-            label = { Text("Server URL") },
+            label = { Text(stringResource(R.string.server_url_label)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -122,7 +123,7 @@ fun SettingsTab(
         }
         state.saveStatusMessage?.let {
             Text(
-                text = it,
+                text = it.resolve(),
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFF34D399)
             )
@@ -133,7 +134,7 @@ fun SettingsTab(
             Text(stringResource(R.string.export_json))
         }
         state.lastExportPreview?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall)
+            Text(it.resolve(), style = MaterialTheme.typography.bodySmall)
         }
     }
 }

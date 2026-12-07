@@ -26,7 +26,17 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.footballintelligence.app.R
 import com.footballintelligence.app.ui.FootballUiState
+import com.footballintelligence.app.ui.resolve
 import kotlin.math.roundToInt
+
+@Composable
+private fun formatAccText(matchesEvaluated: Int, accuracy: Double): String {
+    return if (matchesEvaluated >= 80) {
+        stringResource(R.string.percent_fmt, (accuracy * 100).roundToInt())
+    } else {
+        stringResource(R.string.accuracy_insufficient_n, matchesEvaluated)
+    }
+}
 
 @Composable
 fun AnalyticsTab(state: FootballUiState, onRunChallenger: () -> Unit) {
@@ -46,20 +56,60 @@ fun AnalyticsTab(state: FootballUiState, onRunChallenger: () -> Unit) {
                         Text(state.championSummary.modelVersion, fontWeight = FontWeight.Bold)
                         if (split != null && split.testCount > 0) {
                             Text(
-                                text = "Strict Split: Train ${split.trainCount} -> Val ${split.valCount} -> Holdout Test ${split.testCount}",
+                                text = stringResource(R.string.strict_split_fmt, split.trainCount, split.valCount, split.testCount),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF38BDF8)
                             )
                         }
-                        Text("Test Acc: ${(state.championSummary.accuracy * 100).roundToInt()}% · Macro F1: ${state.championSummary.macroF1}")
-                        Text("Log Loss: ${state.championSummary.logLoss} · Brier: ${state.championSummary.brierScore} · ECE: ${state.championSummary.calibrationError}")
+                        Text(
+                            stringResource(
+                                R.string.metrics_acc_f1_fmt,
+                                formatAccText(state.championSummary.matchesEvaluated, state.championSummary.accuracy),
+                                state.championSummary.macroF1.toString()
+                            )
+                        )
+                        Text(
+                            stringResource(
+                                R.string.metrics_loss_fmt,
+                                state.championSummary.logLoss.toString(),
+                                state.championSummary.brierScore.toString(),
+                                state.championSummary.calibrationError.toString()
+                            )
+                        )
                         HorizontalDivider(Modifier.padding(vertical = 4.dp))
                         if (split != null && split.testCount > 0) {
-                            Text("Majority Baseline: Acc ${(split.majorityBaseline.accuracy * 100).roundToInt()}% · Loss ${split.majorityBaseline.logLoss}", style = MaterialTheme.typography.bodySmall)
-                            Text("Empirical Freq Baseline: Acc ${(split.historicalBaseline.accuracy * 100).roundToInt()}% · Loss ${split.historicalBaseline.logLoss}", style = MaterialTheme.typography.bodySmall)
-                            Text("Poisson Base: Acc ${(split.poissonBaseline.accuracy * 100).roundToInt()}% · Loss ${split.poissonBaseline.logLoss}", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = stringResource(
+                                    R.string.baseline_majority_fmt,
+                                    formatAccText(split.majorityBaseline.matchesEvaluated, split.majorityBaseline.accuracy),
+                                    split.majorityBaseline.logLoss.toString()
+                                ),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.baseline_empirical_fmt,
+                                    formatAccText(split.historicalBaseline.matchesEvaluated, split.historicalBaseline.accuracy),
+                                    split.historicalBaseline.logLoss.toString()
+                                ),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.baseline_poisson_fmt,
+                                    formatAccText(split.poissonBaseline.matchesEvaluated, split.poissonBaseline.accuracy),
+                                    split.poissonBaseline.logLoss.toString()
+                                ),
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         } else {
-                            Text("${state.baselineSummary.modelVersion}: LogLoss ${state.baselineSummary.logLoss}")
+                            Text(
+                                text = stringResource(
+                                    R.string.baseline_fallback_fmt,
+                                    state.baselineSummary.modelVersion,
+                                    state.baselineSummary.logLoss.toString()
+                                )
+                            )
                         }
                     }
                 }
@@ -72,9 +122,9 @@ fun AnalyticsTab(state: FootballUiState, onRunChallenger: () -> Unit) {
                     Text(stringResource(R.string.confusion_matrix_title), fontWeight = FontWeight.Bold)
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Actual H -> [H:${matrix[0][0]}, D:${matrix[0][1]}, A:${matrix[0][2]}]", style = MaterialTheme.typography.bodySmall)
-                            Text("Actual D -> [H:${matrix[1][0]}, D:${matrix[1][1]}, A:${matrix[1][2]}]", style = MaterialTheme.typography.bodySmall)
-                            Text("Actual A -> [H:${matrix[2][0]}, D:${matrix[2][1]}, A:${matrix[2][2]}]", style = MaterialTheme.typography.bodySmall)
+                            Text(stringResource(R.string.cm_row_h_fmt, matrix[0][0], matrix[0][1], matrix[0][2]), style = MaterialTheme.typography.bodySmall)
+                            Text(stringResource(R.string.cm_row_d_fmt, matrix[1][0], matrix[1][1], matrix[1][2]), style = MaterialTheme.typography.bodySmall)
+                            Text(stringResource(R.string.cm_row_a_fmt, matrix[2][0], matrix[2][1], matrix[2][2]), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -86,7 +136,7 @@ fun AnalyticsTab(state: FootballUiState, onRunChallenger: () -> Unit) {
             }
             state.challengerStatus?.let {
                 Spacer(Modifier.height(6.dp))
-                Text(it, style = MaterialTheme.typography.bodySmall)
+                Text(it.resolve(), style = MaterialTheme.typography.bodySmall)
             }
         }
         item {
@@ -94,7 +144,7 @@ fun AnalyticsTab(state: FootballUiState, onRunChallenger: () -> Unit) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(stringResource(R.string.tracker_section), fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Tracked: ${state.savedPredictions.size} · Settled: ${settled.size} · Hits: $settledHits",
+                        text = stringResource(R.string.tracker_counts_fmt, state.savedPredictions.size, settled.size, settledHits),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF34D399)
                     )
@@ -105,15 +155,28 @@ fun AnalyticsTab(state: FootballUiState, onRunChallenger: () -> Unit) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("${rec.homeTeamName} vs ${rec.awayTeamName}", fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.match_vs_format, rec.homeTeamName, rec.awayTeamName), fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "${rec.mostLikelyOutcome} · 1/X/2: ${(rec.homeWinProb * 100).roundToInt()}/${(rec.drawProb * 100).roundToInt()}/${(rec.awayWinProb * 100).roundToInt()}%",
+                            text = stringResource(
+                                R.string.saved_pred_probs_fmt,
+                                rec.mostLikelyOutcome,
+                                (rec.homeWinProb * 100).roundToInt(),
+                                (rec.drawProb * 100).roundToInt(),
+                                (rec.awayWinProb * 100).roundToInt()
+                            ),
                             style = MaterialTheme.typography.bodySmall
                         )
                         val resultLine = if (rec.outcomeStatus == "SETTLED") {
-                            "Result ${rec.actualHomeScore}-${rec.actualAwayScore} (${rec.actualOutcome}) · Hit=${rec.isCorrect} · Loss=${rec.logLoss}"
+                            stringResource(
+                                R.string.saved_pred_settled_fmt,
+                                rec.actualHomeScore ?: 0,
+                                rec.actualAwayScore ?: 0,
+                                rec.actualOutcome ?: "",
+                                (rec.isCorrect == true).toString(),
+                                (rec.logLoss ?: 0.0).toString()
+                            )
                         } else {
-                            "Status: ${rec.outcomeStatus} · Locked pre-kickoff"
+                            stringResource(R.string.saved_pred_pending_fmt, rec.outcomeStatus)
                         }
                         Text(
                             text = resultLine,

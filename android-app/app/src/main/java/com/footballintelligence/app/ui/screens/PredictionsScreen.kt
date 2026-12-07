@@ -34,7 +34,6 @@ import com.footballintelligence.app.ui.FootballUiState
 
 @Composable
 fun PredictionsTab(state: FootballUiState, onSavePrediction: (PredictionOutput) -> Unit) {
-    val isArabic = state.language == "ar"
     val active = state.predictions.firstOrNull()
     var homeOdds by remember { mutableStateOf("2.10") }
     var drawOdds by remember { mutableStateOf("3.40") }
@@ -43,7 +42,7 @@ fun PredictionsTab(state: FootballUiState, onSavePrediction: (PredictionOutput) 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (active != null) {
             item {
-                PredictionCard(active, isArabic)
+                PredictionCard(active)
                 Spacer(Modifier.height(8.dp))
                 val edge = StatisticalEngine.analyzeOddsEdge(
                     active,
@@ -76,10 +75,17 @@ fun PredictionsTab(state: FootballUiState, onSavePrediction: (PredictionOutput) 
                         }
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Overround: ${edge.overroundPct}% · Best: ${edge.bestSide} (${edge.bestEdgePct}%)")
+                                Text(
+                                    stringResource(
+                                        R.string.overround_best_summary,
+                                        edge.overroundPct.toString(),
+                                        edge.bestSide,
+                                        edge.bestEdgePct.toString()
+                                    )
+                                )
                                 if (edge.quarterKellyPct > 0.0) {
                                     Text(
-                                        text = "1/4 Kelly Stake Index: ${edge.quarterKellyPct}%",
+                                        text = stringResource(R.string.quarter_kelly_summary, edge.quarterKellyPct.toString()),
                                         color = Color(0xFF10B981),
                                         style = MaterialTheme.typography.labelMedium
                                     )
@@ -94,7 +100,7 @@ fun PredictionsTab(state: FootballUiState, onSavePrediction: (PredictionOutput) 
             }
         }
         items(state.predictions.drop(1).take(15), key = { it.matchId }) { p ->
-            PredictionCard(p, isArabic)
+            PredictionCard(p)
         }
     }
 }

@@ -30,7 +30,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,16 +37,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.footballintelligence.app.engine.PredictionOutput
 import com.footballintelligence.app.ui.FootballUiState
 import com.footballintelligence.app.ui.FootballViewModel
+import com.footballintelligence.app.ui.resolve
 import com.footballintelligence.app.ui.screens.AnalyticsTab
 import com.footballintelligence.app.ui.screens.DashboardTab
 import com.footballintelligence.app.ui.screens.MainTab
@@ -70,10 +68,7 @@ class MainActivity : AppCompatActivity() {
             MaterialTheme(colorScheme = darkColors) {
                 val vm: FootballViewModel = viewModel()
                 val state by vm.uiState.collectAsState()
-                val direction = if (state.language == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr
-                CompositionLocalProvider(LocalLayoutDirection provides direction) {
-                    FootballIntelligenceApp(state = state, vm = vm)
-                }
+                FootballIntelligenceApp(state = state, vm = vm)
             }
         }
     }
@@ -175,9 +170,9 @@ fun FootballIntelligenceShell(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            if (state.syncError != null) {
+            state.syncError?.let { err ->
                 Text(
-                    text = state.syncError,
+                    text = err.resolve(),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall
                 )

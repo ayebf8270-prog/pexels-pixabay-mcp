@@ -36,7 +36,6 @@ import com.footballintelligence.app.ui.FootballUiState
 
 @Composable
 fun MatchesTab(state: FootballUiState) {
-    val isArabic = state.language == "ar"
     var filter by remember { mutableStateOf("UPCOMING") }
     val nowMs = remember(state.matches) { System.currentTimeMillis() }
     val filtered = remember(state.matches, filter, nowMs) {
@@ -71,6 +70,9 @@ fun MatchesTab(state: FootballUiState) {
                 val canonical = remember(m.id, m.status, m.authoritativeStatus, m.homeScore, m.awayScore, nowMs) {
                     StatisticalEngine.validateFixtureStatus(m.toEngineMatch(), nowMs)
                 }
+                val leagueLabel = formatLeagueLabel(m.leagueId)
+                val statusLabel = formatCanonicalStatusLabel(canonical)
+                val kickoffStr = formatLocalKickoff(m.kickoffEpochMs)
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -79,10 +81,13 @@ fun MatchesTab(state: FootballUiState) {
                     ) {
                         Column(Modifier.weight(1f)) {
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                Text("${m.homeTeamName} vs ${m.awayTeamName}", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = stringResource(R.string.match_vs_format, m.homeTeamName, m.awayTeamName),
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                             Text(
-                                text = "${formatLeagueLabel(m.leagueId, isArabic)} · ${formatCanonicalStatusLabel(canonical)} · ${formatLocalKickoff(m.kickoffEpochMs)}",
+                                text = stringResource(R.string.match_row_meta, leagueLabel, statusLabel, kickoffStr),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFF94A3B8)
                             )
@@ -90,12 +95,16 @@ fun MatchesTab(state: FootballUiState) {
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = if (m.homeScore != null && m.awayScore != null) "${m.homeScore} - ${m.awayScore}" else "—",
+                                    text = if (m.homeScore != null && m.awayScore != null) {
+                                        stringResource(R.string.match_score_pair, m.homeScore, m.awayScore)
+                                    } else {
+                                        stringResource(R.string.score_dash)
+                                    },
                                     fontWeight = FontWeight.Bold
                                 )
                                 if (m.homeHalfScore != null && m.awayHalfScore != null) {
                                     Text(
-                                        text = "HT ${m.homeHalfScore}-${m.awayHalfScore}",
+                                        text = stringResource(R.string.halftime_score_fmt, m.homeHalfScore, m.awayHalfScore),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color(0xFF94A3B8)
                                     )

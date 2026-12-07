@@ -33,10 +33,15 @@ import kotlin.math.roundToInt
 
 @Composable
 fun DashboardTab(state: FootballUiState, onSync: () -> Unit) {
-    val isArabic = state.language == "ar"
     val completedCount = remember(state.matches) {
         state.matches.count { StatisticalEngine.isCompletedVerifiedFixture(it.toEngineMatch()) }
     }
+    val accuracyValue = if (state.championSummary.matchesEvaluated >= 80) {
+        stringResource(R.string.percent_fmt, (state.championSummary.accuracy * 100).roundToInt())
+    } else {
+        stringResource(R.string.accuracy_insufficient_n, state.championSummary.matchesEvaluated)
+    }
+
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -47,7 +52,7 @@ fun DashboardTab(state: FootballUiState, onSync: () -> Unit) {
                 )
                 KpiCard(
                     label = stringResource(R.string.accuracy),
-                    value = "${(state.championSummary.accuracy * 100).roundToInt()}%",
+                    value = accuracyValue,
                     modifier = Modifier.weight(1f)
                 )
                 KpiCard(
@@ -103,7 +108,7 @@ fun DashboardTab(state: FootballUiState, onSync: () -> Unit) {
                 )
             }
             items(state.livePredictions, key = { "live-${it.matchId}" }) { livePred ->
-                PredictionCard(livePred, isArabic)
+                PredictionCard(livePred)
             }
         }
         item {
@@ -126,7 +131,7 @@ fun DashboardTab(state: FootballUiState, onSync: () -> Unit) {
             }
         } else {
             items(state.predictions.take(12), key = { it.matchId }) { pred ->
-                PredictionCard(pred, isArabic)
+                PredictionCard(pred)
             }
         }
     }

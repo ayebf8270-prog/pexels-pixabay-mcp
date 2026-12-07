@@ -3,6 +3,7 @@ package com.footballintelligence.app.workers
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
@@ -17,6 +18,7 @@ import com.footballintelligence.app.data.repository.FootballRepository
 import com.footballintelligence.app.data.repository.toEngineMatch
 import com.footballintelligence.app.engine.ModelParameters
 import com.footballintelligence.app.engine.StatisticalEngine
+import java.util.Locale
 import kotlin.math.roundToInt
 
 class MatchSyncWorker(
@@ -38,7 +40,6 @@ class MatchSyncWorker(
         val completed = matches.filter { StatisticalEngine.isCompletedVerifiedFixture(it) }
         val upcoming = matches.filter { StatisticalEngine.isUpcomingConfirmedFixture(it, nowMs) }
         val leadMs = prefs.getNotifyMinutesBefore() * 60_000L
-        val lang = prefs.getLanguage()
         val params = ModelParameters(
             version = prefs.getChampionVersion(),
             rho = prefs.getChampionRho()
@@ -51,24 +52,28 @@ class MatchSyncWorker(
 
         if (soonMatch != null) {
             val pred = StatisticalEngine.predictMatch(soonMatch, completed, params)
-            val title = if (lang == "ar") {
-                "تبدأ المباراة قريباً: ${soonMatch.homeTeamName} ضد ${soonMatch.awayTeamName}"
-            } else {
-                "Match starts soon: ${soonMatch.homeTeamName} vs ${soonMatch.awayTeamName}"
-            }
-            val body = if (lang == "ar") {
-                "التحليل الإحصائي: فوز المضيف ${(pred.homeWinProb * 100).roundToInt()}%، تعادل ${(pred.drawProb * 100).roundToInt()}%، الضيف ${(pred.awayWinProb * 100).roundToInt()}%."
-            } else {
-                "Statistical analysis: Home ${(pred.homeWinProb * 100).roundToInt()}%, Draw ${(pred.drawProb * 100).roundToInt()}%, Away ${(pred.awayWinProb * 100).roundToInt()}%."
-            }
+            val p1 = (pred.homeWinProb * 100).roundToInt()
+            val px = (pred.drawProb * 100).roundToInt()
+            val p2 = (pred.awayWinProb * 100).roundToInt()
+
+            val enCtx = localizedContext(Locale.ENGLISH)
+            val arCtx = localizedContext(Locale("ar"))
+
+            val titleEn = enCtx.getString(R.string.notif_match_soon_title, soonMatch.homeTeamName, soonMatch.awayTeamName)
+            val titleAr = arCtx.getString(R.string.notif_match_soon_title, soonMatch.homeTeamName, soonMatch.awayTeamName)
+            val bodyEn = enCtx.getString(R.string.notif_match_soon_body, p1, px, p2)
+            val bodyAr = arCtx.getString(R.string.notif_match_soon_body, p1, px, p2)
+
+            val title = applicationContext.getString(R.string.notif_match_soon_title, soonMatch.homeTeamName, soonMatch.awayTeamName)
+            val body = applicationContext.getString(R.string.notif_match_soon_body, p1, px, p2)
 
             dao.insertNotification(
                 AppNotificationEntity(
                     id = "kickoff-${soonMatch.id}",
-                    titleEn = "Match starts soon: ${soonMatch.homeTeamName} vs ${soonMatch.awayTeamName}",
-                    titleAr = "تبدأ المباراة قريباً: ${soonMatch.homeTeamName} ضد ${soonMatch.awayTeamName}",
-                    bodyEn = body,
-                    bodyAr = body,
+                    titleEn = titleEn,
+                    titleAr = titleAr,
+                    bodyEn = bodyEn,
+                    bodyAr = bodyAr,
                     createdAtEpochMs = nowMs
                 )
             )
@@ -76,6 +81,12 @@ class MatchSyncWorker(
         }
 
         return Result.success()
+    }
+
+    private fun localizedContext(locale: Locale): Context {
+        val config = Configuration(applicationContext.resources.configuration)
+        config.setLocale(locale)
+        return applicationContext.createConfigurationContext(config)
     }
 
     private fun dispatchSystemNotification(title: String, body: String, notifId: Int) {

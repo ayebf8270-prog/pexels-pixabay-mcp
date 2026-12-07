@@ -6,10 +6,11 @@
     <string name="nav_analytics">Model Lab</string>
     <string name="nav_settings">Settings</string>
     <string name="sync_data">Sync Live Data</string>
-    <string name="syncing">Syncing...</string>
+    <string name="syncing">Syncing…</string>
     <string name="log_loss">Holdout Log Loss</string>
     <string name="brier_score">Brier Score</string>
     <string name="accuracy">Test Accuracy</string>
+    <string name="accuracy_insufficient_n">— (n=%1$d &lt; 80)</string>
     <string name="matches_tracked">Verified Matches</string>
     <string name="upcoming_fixtures">Upcoming Confirmed</string>
     <string name="live_matches">Live Now</string>
@@ -22,8 +23,16 @@
     <string name="home_win">Home</string>
     <string name="draw">Draw</string>
     <string name="away_win">Away</string>
+    <string name="prob_cell_home">1 (Home)</string>
+    <string name="prob_cell_draw">X (Draw)</string>
+    <string name="prob_cell_away">2 (Away)</string>
     <string name="most_likely_label">Most Likely</string>
+    <string name="outcome_draw">DRAW (X)</string>
+    <string name="outcome_team_win">%1$s Win</string>
     <string name="confidence_label">Confidence</string>
+    <string name="quality_high">High sample</string>
+    <string name="quality_moderate">Moderate sample</string>
+    <string name="quality_limited">Limited sample</string>
     <string name="expected_goals">Expected Goals (xG)</string>
     <string name="top_scorelines">Most Probable Scorelines</string>
     <string name="btts_label">Both Teams To Score</string>
@@ -34,17 +43,21 @@
     <string name="odds_analyzer">Market Odds &amp; 1xBet Edge</string>
     <string name="overround_label">Overround</string>
     <string name="best_edge_label">Best Edge</string>
+    <string name="overround_best_summary">Overround: %1$s%% · Best: %2$s (%3$s%%)</string>
+    <string name="quarter_kelly_summary">1/4 Kelly Stake Index: %1$s%%</string>
     <string name="run_challenger">Run Strict Holdout Audit</string>
     <string name="tracker_section">Immutable Pre-Kickoff Tracker</string>
     <string name="confusion_matrix_title">Holdout Confusion Matrix (Actual rows x Pred cols)</string>
-    <string name="language_setting">Language / اللغة</string>
+    <string name="language_setting">Language</string>
     <string name="lang_english">English (LTR)</string>
-    <string name="lang_arabic">العربية (RTL)</string>
+    <string name="lang_arabic">Arabic (RTL)</string>
     <string name="notify_timing">Match Alert Lead Time</string>
     <string name="minutes_before">min before kickoff</string>
+    <string name="minutes_chip">%1$dm</string>
     <string name="export_json">Export JSON Backup</string>
     <string name="api_keys_section">Encrypted API &amp; Server Keys</string>
     <string name="fd_key_label">Football-Data.org API Key (Optional)</string>
+    <string name="server_url_label">Server URL</string>
     <string name="fd_key_configured">Key saved securely in Android Keystore</string>
     <string name="fd_key_not_set">No key set (using ESPN public feed)</string>
     <string name="save_keys_btn">Save Encrypted Keys</string>
@@ -53,7 +66,69 @@
     <string name="notification_channel_name">Football Intelligence Alerts</string>
     <string name="notification_channel_desc">Pre-match predictions, live events, and model evaluations</string>
     <string name="exceptions_filter">Exceptions</string>
-    <string name="sync_empty_loading">Syncing verified fixtures and model probabilities...</string>
+    <string name="sync_empty_loading">Syncing verified fixtures and model probabilities…</string>
     <string name="sync_empty_done">No confirmed upcoming fixtures right now. Tap Sync Live Data to refresh.</string>
     <string name="clear_key_btn">Clear Key</string>
+
+    <string name="league_eng_1">Premier League</string>
+    <string name="league_esp_1">La Liga</string>
+    <string name="league_ita_1">Serie A</string>
+    <string name="league_ger_1">Bundesliga</string>
+    <string name="league_fra_1">Ligue 1</string>
+    <string name="league_ucl">Champions League</string>
+
+    <string name="score_dash">—</string>
+    <string name="halftime_badge">HT</string>
+    <string name="live_minute_fmt">%1$d\'</string>
+    <string name="live_card_header">%1$s · LIVE %2$s (%3$d-%4$d)</string>
+    <string name="card_header_meta">%1$s · %2$s</string>
+    <string name="match_row_meta">%1$s · %2$s · %3$s</string>
+    <string name="match_vs_format">%1$s vs %2$s</string>
+    <string name="match_vs_kickoff_format">%1$s vs %2$s (%3$s)</string>
+    <string name="match_live_score_format">%1$s %2$d - %3$d %4$s</string>
+    <string name="match_score_pair">%1$d - %2$d</string>
+    <string name="halftime_score_fmt">HT %1$d-%2$d</string>
+    <string name="quality_confidence_fmt">%1$s · %2$s</string>
+    <string name="most_likely_line_fmt">%1$s: %2$s (%3$d%%) · %4$s</string>
+    <string name="xg_metrics_line_fmt">%1$s %2$s - %3$s · BTTS %4$d%% · O2.5 %5$d%% · Elo %6$d/%7$d</string>
+    <string name="xg_label">xG</string>
+    <string name="rem_xg_label">Rem xG</string>
+    <string name="live_unverified_estimate">Unverified live estimate</string>
+    <string name="live_prematch_summary_fmt">Pre-match 1/X/2: %1$d/%2$d/%3$d%% (%4$d\')</string>
+    <string name="dc_line_fmt">DC: 1X %1$d%% · X2 %2$d%% · 12 %3$d%%</string>
+    <string name="dnb_line_fmt">DNB: %1$d%% / %2$d%%</string>
+    <string name="top_score_fmt">Top Score: %1$d-%2$d (%3$d%%)</string>
+
+    <string name="strict_split_fmt">Strict Split: Train %1$d -&gt; Val %2$d -&gt; Holdout Test %3$d</string>
+    <string name="metrics_acc_f1_fmt">Test Acc: %1$s · Macro F1: %2$s</string>
+    <string name="metrics_loss_fmt">Log Loss: %1$s · Brier: %2$s · ECE: %3$s</string>
+    <string name="baseline_majority_fmt">Majority Baseline: Acc %1$s · Loss %2$s</string>
+    <string name="baseline_empirical_fmt">Empirical Freq Baseline: Acc %1$s · Loss %2$s</string>
+    <string name="baseline_poisson_fmt">Poisson Base: Acc %1$s · Loss %2$s</string>
+    <string name="baseline_fallback_fmt">%1$s: LogLoss %2$s</string>
+    <string name="percent_fmt">%1$d%%</string>
+    <string name="cm_row_h_fmt">Actual H -&gt; [H:%1$d, D:%2$d, A:%3$d]</string>
+    <string name="cm_row_d_fmt">Actual D -&gt; [H:%1$d, D:%2$d, A:%3$d]</string>
+    <string name="cm_row_a_fmt">Actual A -&gt; [H:%1$d, D:%2$d, A:%3$d]</string>
+    <string name="tracker_counts_fmt">Tracked: %1$d · Settled: %2$d · Hits: %3$d</string>
+    <string name="saved_pred_probs_fmt">%1$s · 1/X/2: %2$d/%3$d/%4$d%%</string>
+    <string name="saved_pred_settled_fmt">Result %1$d-%2$d (%3$s) · Hit=%4$s · Loss=%5$s</string>
+    <string name="saved_pred_pending_fmt">Status: %1$s · Locked pre-kickoff</string>
+
+    <string name="msg_keys_saved">Encrypted keys saved; syncing sources…</string>
+    <string name="msg_key_cleared">Football-Data key cleared; using ESPN public feed.</string>
+    <string name="msg_prediction_locked">Locked pre-kickoff prediction</string>
+    <string name="msg_prediction_already_locked">Prediction already locked or match started</string>
+    <string name="msg_challenger_running">Running strict holdout audit…</string>
+    <string name="msg_challenger_need_30">Need at least 30 verified matches for strict Train/Val/Test check.</string>
+    <string name="msg_challenger_promoted">Promoted %1$s (Test LogLoss %2$s)</string>
+    <string name="msg_challenger_retained">Retained %1$s (Test LogLoss %2$s)</string>
+    <string name="msg_export_done">Exported %1$d chars JSON backup cleanly.</string>
+    <string name="msg_sync_error">Sync error</string>
+    <string name="msg_unexpected_sync_failure">Unexpected sync failure</string>
+    <string name="msg_keystore_error">Keystore encryption failed; stored secret cleared.</string>
+    <string name="msg_db_migration_error">Database migration failed; existing data was preserved untouched.</string>
+
+    <string name="notif_match_soon_title">Match starts soon: %1$s vs %2$s</string>
+    <string name="notif_match_soon_body">Statistical analysis: Home %1$d%%, Draw %2$d%%, Away %3$d%%.</string>
 </resources>
