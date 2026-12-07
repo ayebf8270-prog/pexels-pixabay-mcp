@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "matches")
@@ -153,7 +155,7 @@ interface FootballDao {
         AppNotificationEntity::class
     ],
     version = 4,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class FootballDatabase : RoomDatabase() {
     abstract fun footballDao(): FootballDao
@@ -162,8 +164,8 @@ abstract class FootballDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: FootballDatabase? = null
 
-        private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
-            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE matches ADD COLUMN liveMinute INTEGER")
                 db.execSQL("ALTER TABLE matches ADD COLUMN livePeriod TEXT")
             }
@@ -177,7 +179,6 @@ abstract class FootballDatabase : RoomDatabase() {
                     "football_intelligence.db"
                 )
                     .addMigrations(MIGRATION_3_4)
-                    .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
             }
