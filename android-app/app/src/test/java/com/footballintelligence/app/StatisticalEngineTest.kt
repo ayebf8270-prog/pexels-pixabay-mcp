@@ -11,6 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
 
 class StatisticalEngineTest {
@@ -282,5 +283,97 @@ class StatisticalEngineTest {
         val withStandings = StatisticalEngine.predictMatch(partialUpcoming, emptyList(), standings = standings)
         assertTrue(withStandings.homeElo > withStandings.awayElo)
         assertTrue(withStandings.homeWinProb > withStandings.awayWinProb)
+    }
+
+    @Test
+    fun phase1aProbabilityInvariantsHoldStrictly() {
+        // 1) poissonPmf(0, λ) == exp(-λ) and sum_{k=0..12} within 1e-6 of 1.0
+        for (lambda in listOf(0.65, 1.25, 1.85)) {
+            assertEquals(exp(-lambda), StatisticalEngine.poissonPmf(0, lambda), 1e-12)
+            val totalMass = (0..12).sumOf { k -> StatisticalEngine.poissonPmf(k, lambda) }
+            assertEquals("Poisson PMF sum k=0..12 for lambda=$lambda", 1.0, totalMass, 1e-6)
+        }
+
+        // 2) dixonColesTau == 1.0 when rho == 0.0 across all cells
+        for (i in 0..3) {
+            for (j in 0..3) {
+                assertEquals(1.0, StatisticalEngine.dixonColesTau(i, j, 1.45, 1.15, 0.0), 1e-12)
+            }
+        }
+
+        // 3) Matrix sum == 1.0 within 1e-6 and all probabilities strictly inside (0, 1)
+        val history = sampleMatches()
+        val target = EngineMatch(
+            id = "inv-1",
+            leagueId = "eng.1",
+            kickoffEpochMs = nowMs + 3_600_000L,
+            status = "scheduled",
+            homeTeamId = "B",
+            homeTeamName = "Team B",
+            awayTeamId = "D",
+            awayTeamName = "Team D",
+            homeScore = null,
+            awayScore = null,
+            sourceName = "UnitTest",
+            validationStatus = "verified",
+            authoritativeStatus = CanonicalFixtureStatus.SCHEDULED
+        )
+        val v14 = StatisticalEngine.predictMatch(target, history, ModelParameters(version = "v1.4-elo-coupled-dc"))
+        val v10 = StatisticalEngine.predictMatch(
+            target,
+            history,
+            ModelParameters(
+                version = "v1.0-poisson-base",
+                rho = 0.0,
+                eloBlendWeight = 0.0,
+                eloLambdaGamma = 0.0,
+                opponentAdjustAlpha = 0.0,
+                venueSplitWeight = 0.0
+            )
+        )
+        for (pred in listOf(v14, v10)) {
+            assertEquals(1.0, pred.homeWinProb + pred.drawProb + pred.awayWinProb, 1e-6)
+            assertTrue(pred.homeWinProb in 1e-6..(1.0 - 1e-6))
+            assertTrue(pred.drawProb in 1e-6..(1.0 - 1e-6))
+            assertTrue(pred.awayWinProb in 1e-6..(1.0 - 1e-6))
+        }
+
+        // 4) Future completed matches strictly AFTER target kickoff never alter Elo or probabilities of an earlier match
+        val futureMatch = EngineMatch(
+            id = "future-leak-check",
+            leagueId = "eng.1",
+            kickoffEpochMs = target.kickoffEpochMs + 86_400_000L,
+            status = "completed",
+            homeTeamId = "D",
+            homeTeamName = "Team D",
+            awayTeamId = "B",
+            awayTeamName = "Team B",
+            homeScore = 7,
+            awayScore = 0,
+            sourceName = "UnitTest",
+            validationStatus = "verified",
+            authoritativeStatus = CanonicalFixtureStatus.FINISHED
+        )
+        val predBeforeFuture = StatisticalEngine.predictMatch(target, history)
+        val predWithFuture = StatisticalEngine.predictMatch(target, history + futureMatch)
+        assertEquals(predBeforeFuture.homeElo, predWithFuture.homeElo)
+        assertEquals(predBeforeFuture.awayElo, predWithFuture.awayElo)
+        assertEquals(predBeforeFuture.homeWinProb, predWithFuture.homeWinProb, 1e-12)
+        assertEquals(predBeforeFuture.drawProb, predWithFuture.drawProb, 1e-12)
+        assertEquals(predBeforeFuture.awayWinProb, predWithFuture.awayWinProb, 1e-12)
+
+        // 5) Team with zero prior history never yields 0 or 1 probabilities
+        val unseen = target.copy(
+            id = "unseen-1",
+            homeTeamId = "UNSEEN_H",
+            homeTeamName = "Unseen Home FC",
+            awayTeamId = "UNSEEN_A",
+            awayTeamName = "Unseen Away FC"
+        )
+        val unseenPred = StatisticalEngine.predictMatch(unseen, emptyList())
+        assertTrue(unseenPred.homeWinProb > 0.0 && unseenPred.homeWinProb < 1.0)
+        assertTrue(unseenPred.drawProb > 0.0 && unseenPred.drawProb < 1.0)
+        assertTrue(unseenPred.awayWinProb > 0.0 && unseenPred.awayWinProb < 1.0)
+        assertEquals(1.0, unseenPred.homeWinProb + unseenPred.drawProb + unseenPred.awayWinProb, 1e-6)
     }
 }
