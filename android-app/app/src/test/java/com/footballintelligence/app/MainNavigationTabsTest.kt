@@ -54,9 +54,10 @@ class MainNavigationTabsTest {
         composeTestRule.onNodeWithText("Predictions").assertIsDisplayed()
 
         composeTestRule.onNodeWithText("Model Lab").performClick()
-        composeTestRule.onNodeWithText("Run Strict Holdout Audit").assertIsDisplayed()
+        composeTestRule.onNodeWithText("v1.4-elo-coupled-dc").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Run Strict Holdout Audit").performScrollTo().assertIsDisplayed()
 
         composeTestRule.onNodeWithText("Settings").performClick()
-        composeTestRule.onNodeWithText("Export JSON Backup").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Export JSON Backup").performScrollTo().assertIsDisplayed()
     }
 }
