@@ -383,8 +383,9 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
         val cleanFdKey = fdApiKeyInput.trim()
         val cleanUrl = backendUrlInput.trim()
         viewModelScope.launch(Dispatchers.IO) {
+            var keyWriteOk = true
             if (cleanFdKey.isNotEmpty()) {
-                prefs.setFootballDataApiKey(cleanFdKey)
+                keyWriteOk = prefs.setFootballDataApiKey(cleanFdKey)
             }
             if (cleanUrl.isNotEmpty()) {
                 prefs.setBackendServerUrl(cleanUrl)
@@ -392,7 +393,12 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
             val configured = prefs.getFootballDataApiKey().isNotBlank()
             hasKeyFlow.value = configured
             backendUrlFlow.value = prefs.getBackendServerUrl()
-            saveStatusFlow.value = UiMessage.Resource(R.string.msg_keys_saved)
+            if (!keyWriteOk || prefs.consumeKeystoreError()) {
+                errorFlow.value = UiMessage.Resource(R.string.msg_keystore_error)
+                saveStatusFlow.value = UiMessage.Resource(R.string.msg_keystore_error)
+            } else {
+                saveStatusFlow.value = UiMessage.Resource(R.string.msg_keys_saved)
+            }
             syncNow(forceRestart = true)
         }
     }
