@@ -91,13 +91,15 @@ android {
     }
 
     sourceSets {
+        getByName("debug").assets.srcDirs("$projectDir/schemas")
         getByName("test").assets.srcDirs("$projectDir/schemas")
         getByName("androidTest").assets.srcDirs("$projectDir/schemas")
     }
 }
 
 tasks.configureEach {
-    if (name == "packageDebugUnitTestForUnitTest" ||
+    if (name == "mergeDebugAssets" ||
+        name == "packageDebugUnitTestForUnitTest" ||
         name == "generateDebugUnitTestConfig" ||
         name == "mergeDebugUnitTestAssets"
     ) {
