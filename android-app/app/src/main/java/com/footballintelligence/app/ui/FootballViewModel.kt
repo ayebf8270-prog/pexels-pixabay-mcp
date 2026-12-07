@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -325,7 +326,7 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
                     // Auto-snapshot upcoming predictions strictly prior to kickoff (immutable insert-if-absent)
                     val nowMs = System.currentTimeMillis()
                     val matches = db.footballDao().getAllMatchesSnapshot().map { it.toEngineMatch() }
-                    val engineStandings = standingsFlow.value.map { it.toEngineStanding() }
+                    val engineStandings = standingsFlow.first().map { it.toEngineStanding() }
                     val completed = matches.filter { StatisticalEngine.isCompletedVerifiedFixture(it) }
                     val params = championParamsFlow.value
                     val upcomingTargets = matches
