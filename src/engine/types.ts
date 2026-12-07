@@ -173,6 +173,11 @@ export interface ModelParameters {
   timeDecayHalfLifeDays: number;
   shrinkagePriorMatches: number;
   temperature?: number;
+  eloKFactor?: number;
+  eloLambdaGamma?: number;
+  opponentAdjustAlpha?: number;
+  venueSplitWeight?: number;
+  offseasonEloRetention?: number;
 }
 
 export interface MatchPrediction {

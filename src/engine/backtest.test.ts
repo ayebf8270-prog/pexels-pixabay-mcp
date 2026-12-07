@@ -71,7 +71,7 @@ test('evaluateModelSuite compares baselines and trained ML model strictly on uns
   assert.ok(versions.includes('baseline-majority-class'));
   assert.ok(versions.includes('baseline-historical-freq'));
   assert.ok(versions.includes('v1.0-poisson-base'));
-  assert.ok(versions.includes('v1.3-dixon-coles-selective'));
+  assert.ok(versions.includes('v1.4-elo-coupled-dc'));
   assert.ok(versions.includes('v2.0-ml-logistic-calibrated'));
 
   assert.equal(suite.splitMetadata.testCount, 42);

@@ -91,7 +91,8 @@ interface EspnFootballApi {
     @GET("apis/site/v2/sports/soccer/{league}/teams/{teamId}/schedule")
     suspend fun getTeamSchedule(
         @Path("league") league: String,
-        @Path("teamId") teamId: String
+        @Path("teamId") teamId: String,
+        @Query("season") season: Int? = null
     ): EspnScheduleResponse
 
     companion object {

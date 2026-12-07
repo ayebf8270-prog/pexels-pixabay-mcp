@@ -209,3 +209,59 @@ test('challenger evaluation compares candidate models safely on Validation and H
   assert.ok(res.evaluation.evaluatedMatches > 0);
   assert.ok(res.evaluation.reasonEn.length > 10);
 });
+
+test('clubIdentity canonicalizes Genoa CFC, Slavia Praha, Racing Santander, and PSV aliases', () => {
+  assert.equal(clubsMatch(normalizeClubKey('Genoa CFC'), normalizeClubKey('Genoa')), true);
+  assert.equal(clubsMatch(normalizeClubKey('Bologna 1909'), normalizeClubKey('Bologna FC')), true);
+  assert.equal(clubsMatch(normalizeClubKey('SK Slavia Praha'), normalizeClubKey('Slavia Prague')), true);
+  assert.equal(clubsMatch(normalizeClubKey('Real Racing Club de Santander'), normalizeClubKey('Racing Santander')), true);
+  assert.equal(clubsMatch(normalizeClubKey('PSV'), normalizeClubKey('PSV Eindhoven')), true);
+});
+
+test('live in-play estimate works via kickoff clock fallback even without liveTelemetry', () => {
+  const history = buildSampleSeason();
+  const nowMs = Date.UTC(2026, 10, 1, 16, 0, 0);
+  const kickoffIso = new Date(nowMs - 55 * 60_000).toISOString(); // Halftime (~45' elapsed)
+  const baseUpcoming: FootballMatch = {
+    ...makeCompletedMatch('live-fallback', 200, 'F', 'A', 0, 0),
+    kickoffIso,
+    status: 'scheduled',
+    homeScore: null,
+    awayScore: null,
+  };
+  const prePred = predictMatch(baseUpcoming, history);
+  const liveNoTelemetry: FootballMatch = {
+    ...baseUpcoming,
+    status: 'live',
+    homeScore: 3,
+    awayScore: 0,
+  };
+  const liveEst = computeLiveInPlayEstimate(liveNoTelemetry, prePred, nowMs);
+  assert.ok(liveEst !== null);
+  assert.ok(liveEst.homeWinProb > 0.85, `Expected >85% home win at 3-0 HT, got ${liveEst.homeWinProb}`);
+  assert.ok(liveEst.homeWinProb > prePred.homeWinProb);
+  const live65 = computeLiveInPlayEstimate(liveNoTelemetry, prePred, nowMs + 26 * 60_000);
+  assert.ok(live65 !== null && live65.homeWinProb > 0.94);
+});
+
+test('standings prior boosts higher-ranked club when historical match sample is small', () => {
+  const smallHistory = [
+    makeCompletedMatch('sh-1', 1, 'U1', 'U2', 1, 1),
+    makeCompletedMatch('sh-2', 2, 'U2', 'U3', 1, 1),
+    makeCompletedMatch('sh-3', 3, 'U1', 'U3', 1, 1),
+  ];
+  const upcoming: FootballMatch = {
+    ...makeCompletedMatch('sh-u', 20, 'U2', 'U1', 0, 0),
+    status: 'scheduled',
+    homeScore: null,
+    awayScore: null,
+  };
+  const prov = { sourceId: 'unit-test', sourceName: 'Unit Test', collectedAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', validationStatus: 'verified' as const };
+  const standings = [
+    { leagueId: 'eng.1', rank: 1, teamId: 'U1', teamName: 'Team U1', shortName: 'U1', played: 15, wins: 12, draws: 2, losses: 1, goalsFor: 34, goalsAgainst: 10, goalDifference: 24, points: 38, provenance: prov },
+    { leagueId: 'eng.1', rank: 14, teamId: 'U2', teamName: 'Team U2', shortName: 'U2', played: 15, wins: 4, draws: 4, losses: 7, goalsFor: 15, goalsAgainst: 24, goalDifference: -9, points: 16, provenance: prov },
+  ];
+  const pred = predictMatch(upcoming, smallHistory, DEFAULT_CHAMPION_PARAMS, undefined, undefined, standings);
+  assert.ok(pred.awayElo > pred.homeElo);
+  assert.ok(pred.awayWinProb > pred.homeWinProb);
+});

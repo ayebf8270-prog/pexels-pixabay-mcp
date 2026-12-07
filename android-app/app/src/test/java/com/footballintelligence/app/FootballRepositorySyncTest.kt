@@ -41,6 +41,7 @@ class FootballRepositorySyncTest {
 
         override fun observeAllMatches(): Flow<List<MatchEntity>> = matchesFlow
         override suspend fun getAllMatchesSnapshot(): List<MatchEntity> = matchesFlow.value
+        override suspend fun getCompletedMatchCount(): Int = matchesFlow.value.count { it.status == "completed" }
         override suspend fun upsertMatches(matches: List<MatchEntity>) {
             val map = matchesFlow.value.associateBy { it.id }.toMutableMap()
             matches.forEach { map[it.id] = it }
@@ -161,7 +162,10 @@ class FootballRepositorySyncTest {
                                             EspnCompetitorDto("home", JsonPrimitive("1"), EspnTeamDto("93", "Athletic Club", "Athletic")),
                                             EspnCompetitorDto("away", JsonPrimitive("1"), EspnTeamDto("86", "Real Madrid", "Real Madrid"))
                                         ),
-                                        status = EspnStatusDto(type = EspnStatusTypeDto("STATUS_SECOND_HALF", "in"))
+                                        status = EspnStatusDto(
+                                            displayClock = "67'",
+                                            type = EspnStatusTypeDto("STATUS_SECOND_HALF", "in", "67'")
+                                        )
                                     )
                                 )
                             )
@@ -178,7 +182,10 @@ class FootballRepositorySyncTest {
                                             EspnCompetitorDto("home", JsonPrimitive("0"), EspnTeamDto("169", "Stade Rennais", "Rennes")),
                                             EspnCompetitorDto("away", JsonPrimitive("0"), EspnTeamDto("6997", "Stade Brestois 29", "Brest"))
                                         ),
-                                        status = EspnStatusDto(type = EspnStatusTypeDto("STATUS_HALFTIME", "in"))
+                                        status = EspnStatusDto(
+                                            displayClock = "HT",
+                                            type = EspnStatusTypeDto("STATUS_HALFTIME", "in", "HT")
+                                        )
                                     )
                                 )
                             )
@@ -189,7 +196,8 @@ class FootballRepositorySyncTest {
             }
 
             override suspend fun getStandings(league: String): EspnStandingsResponse = EspnStandingsResponse(emptyList())
-            override suspend fun getTeamSchedule(league: String, teamId: String): EspnScheduleResponse = EspnScheduleResponse(emptyList())
+            override suspend fun getTeamSchedule(league: String, teamId: String, season: Int?): EspnScheduleResponse =
+                EspnScheduleResponse(emptyList())
         }
 
         val fakeFd = object : FootballDataApi {
@@ -242,10 +250,14 @@ class FootballRepositorySyncTest {
         assertEquals(1, athletic.awayScore)
         assertEquals(0, athletic.homeHalfScore)
         assertEquals(0, athletic.awayHalfScore)
+        assertEquals(67, athletic.liveMinute)
+        assertEquals("2H", athletic.livePeriod)
 
         assertEquals(2, rennes.homeScore)
         assertEquals(1, rennes.awayScore)
         assertEquals(2, rennes.homeHalfScore)
         assertEquals(1, rennes.awayHalfScore)
+        assertEquals(45, rennes.liveMinute)
+        assertEquals("HT", rennes.livePeriod)
     }
 }

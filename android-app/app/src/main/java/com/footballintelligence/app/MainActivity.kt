@@ -740,9 +740,16 @@ private fun PredictionCard(pred: PredictionOutput, isArabic: Boolean = false) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val statusText = if (pred.isLiveAdjusted && pred.liveHomeScore != null && pred.liveAwayScore != null) {
+                    val clockLabel = if (pred.livePeriod == "HT") "HT" else "${pred.liveMinute ?: 1}'"
+                    "${formatLeagueLabel(pred.leagueId, isArabic)} · LIVE $clockLabel (${pred.liveHomeScore}-${pred.liveAwayScore})"
+                } else {
+                    "${formatLeagueLabel(pred.leagueId, isArabic)} · ${formatCanonicalStatusLabel(pred.fixtureStatus)}"
+                }
                 Text(
-                    text = "${formatLeagueLabel(pred.leagueId, isArabic)} · ${formatCanonicalStatusLabel(pred.fixtureStatus)}",
+                    text = statusText,
                     style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (pred.isLiveAdjusted) FontWeight.Bold else FontWeight.Normal,
                     color = if (pred.fixtureStatus == CanonicalFixtureStatus.LIVE) Color(0xFFEF4444) else Color(0xFF94A3B8)
                 )
                 Text(
@@ -755,8 +762,13 @@ private fun PredictionCard(pred: PredictionOutput, isArabic: Boolean = false) {
 
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val matchHeader = if (pred.isLiveAdjusted && pred.liveHomeScore != null && pred.liveAwayScore != null) {
+                        "${pred.homeTeamName} ${pred.liveHomeScore} - ${pred.liveAwayScore} ${pred.awayTeamName}"
+                    } else {
+                        "${pred.homeTeamName} vs ${pred.awayTeamName} (${formatLocalKickoff(pred.kickoffEpochMs)})"
+                    }
                     Text(
-                        text = "${pred.homeTeamName} vs ${pred.awayTeamName} (${formatLocalKickoff(pred.kickoffEpochMs)})",
+                        text = matchHeader,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
@@ -774,11 +786,22 @@ private fun PredictionCard(pred: PredictionOutput, isArabic: Boolean = false) {
                         color = Color(0xFF34D399)
                     )
 
+                    val xgLabel = if (pred.isLiveAdjusted) "Rem xG" else "xG"
                     Text(
-                        text = "xG ${pred.expectedHomeGoals} - ${pred.expectedAwayGoals} · BTTS ${(pred.bttsProb * 100).roundToInt()}% · O2.5 ${(pred.over25Prob * 100).roundToInt()}% · Elo ${pred.homeElo}/${pred.awayElo}",
+                        text = "$xgLabel ${pred.expectedHomeGoals} - ${pred.expectedAwayGoals} · BTTS ${(pred.bttsProb * 100).roundToInt()}% · O2.5 ${(pred.over25Prob * 100).roundToInt()}% · Elo ${pred.homeElo}/${pred.awayElo}",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFCBD5E1)
                     )
+                    if (pred.isLiveAdjusted && pred.preMatchHomeProb != null && pred.preMatchDrawProb != null && pred.preMatchAwayProb != null) {
+                        val pre1 = (pred.preMatchHomeProb * 100).roundToInt()
+                        val preX = (pred.preMatchDrawProb * 100).roundToInt()
+                        val pre2 = (pred.preMatchAwayProb * 100).roundToInt()
+                        Text(
+                            text = "Live Bayesian Update (${pred.liveMinute ?: 1}') · Pre-match 1/X/2: $pre1/$preX/$pre2%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFCA5A5)
+                        )
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

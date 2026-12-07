@@ -372,6 +372,11 @@ export async function collectRealFootballData(
 
         // Fetch full season schedules for up to 24 teams in bounded batches of 6
         const targetTeams = teamIdsForSchedule.slice(0, 24);
+        const existingCompletedCount = Array.from(matchMap.values()).filter(
+          (m) => m.leagueId === league.id && m.status === 'completed',
+        ).length;
+        const needsPriorSeasonBackfill = existingCompletedCount < 220;
+
         await runBatched(targetTeams, 6, async (rawTeamId) => {
           try {
             const sched = await fetchJsonWithTimeout(
@@ -392,6 +397,18 @@ export async function collectRealFootballData(
               for (const ev of upcomingSched.events) {
                 const parsed = parseEspnEvent(ev, league.id, nowIso);
                 if (parsed) mergeMatchPreservingVerified(matchMap, parsed);
+              }
+            }
+            if (needsPriorSeasonBackfill) {
+              const prevSeasonSched = await fetchJsonWithTimeout(
+                `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.espnSlug}/teams/${rawTeamId}/schedule?season=2025`,
+                7000,
+              ).catch(() => null);
+              if (Array.isArray(prevSeasonSched?.events)) {
+                for (const ev of prevSeasonSched.events) {
+                  const parsed = parseEspnEvent(ev, league.id, nowIso);
+                  if (parsed) mergeMatchPreservingVerified(matchMap, parsed);
+                }
               }
             }
           } catch {

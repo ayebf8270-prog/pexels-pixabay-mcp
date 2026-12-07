@@ -6,6 +6,7 @@ import {
   type LogisticFeatureSample,
   type TrainedLogisticModel,
 } from './mlModel.ts';
+import { normalizeClubKey } from './clubIdentity.ts';
 import {
   BASELINE_POISSON_PARAMS,
   DEFAULT_CHAMPION_PARAMS,
@@ -126,6 +127,7 @@ interface TeamMatchSample {
   isHome: boolean;
   gf: number;
   ga: number;
+  oppElo: number;
 }
 
 interface InternalTraceRow {
@@ -144,18 +146,33 @@ function simulateSequentialFeatureTrace(
 ): InternalTraceRow[] {
   const rows: InternalTraceRow[] = [];
   const eloMap = new Map<string, number>();
+  const lastPlayedMs = new Map<string, number>();
   const teamHistory = new Map<string, TeamMatchSample[]>();
-  const leagueGoals = new Map<string, { sum: number; count: number }>();
-  let globalGoalsSum = 0;
+  const leagueGoals = new Map<string, { hSum: number; aSum: number; count: number }>();
+  let globalHomeSum = 0;
+  let globalAwaySum = 0;
   let globalMatchesCount = 0;
 
   const halfLife = Math.max(7, params.timeDecayHalfLifeDays);
   const decayK = Math.LN2 / halfLife;
   const priorW = params.shrinkagePriorMatches;
-  const wElo = clamp(params.eloBlendWeight, 0, 0.6);
+  const wElo = clamp(params.eloBlendWeight, 0, 0.65);
+  const kBase = params.eloKFactor ?? (params.version === 'v1.4-elo-coupled-dc' ? 22 : 24);
+  const retention = params.offseasonEloRetention ?? (params.version.startsWith('v1.4') ? 0.85 : 1.0);
+  const oppAlpha = params.opponentAdjustAlpha ?? (params.version.startsWith('v1.4') ? 0.55 : 0);
+  const eloGamma = params.eloLambdaGamma ?? (params.version.startsWith('v1.4') ? 0.35 : 0);
+  const vW = clamp(params.venueSplitWeight ?? (params.version.startsWith('v1.4') ? 0.25 : 0.55), 0, 0.75);
+  const useCrossComp = params.version.startsWith('v1.4');
 
-  const computeTeamStats = (teamId: string, refMs: number, leagueAvg: number) => {
-    const hist = teamHistory.get(teamId);
+  const computeTeamStats = (
+    clubKey: string,
+    refMs: number,
+    baseHome: number,
+    baseAway: number,
+    isHomeTarget: boolean,
+  ) => {
+    const baseAvg = (baseHome + baseAway) / 2;
+    const hist = teamHistory.get(clubKey);
     if (!hist || hist.length === 0) {
       return {
         attack: 1,
@@ -180,22 +197,25 @@ function simulateSequentialFeatureTrace(
     let gfA = 0;
     let gaA = 0;
 
-    const startIdx = Math.max(0, hist.length - 25);
+    const startIdx = Math.max(0, hist.length - 38);
     for (let k = startIdx; k < hist.length; k++) {
       const s = hist[k];
       const ageDays = Math.max(0, (refMs - s.ms) / 86400000);
       const w = Math.exp(-decayK * ageDays);
+      const oppDiff = (s.oppElo - 1500) / 400;
+      const adjGf = s.gf * (oppAlpha > 0 ? Math.exp(oppAlpha * oppDiff) : 1);
+      const adjGa = s.ga * (oppAlpha > 0 ? Math.exp(-oppAlpha * oppDiff) : 1);
       wAll += w;
-      gfAll += w * s.gf;
-      gaAll += w * s.ga;
+      gfAll += w * adjGf;
+      gaAll += w * adjGa;
       if (s.isHome) {
         wH += w;
-        gfH += w * s.gf;
-        gaH += w * s.ga;
+        gfH += w * adjGf;
+        gaH += w * adjGa;
       } else {
         wA += w;
-        gfA += w * s.gf;
-        gaA += w * s.ga;
+        gfA += w * adjGf;
+        gaA += w * adjGa;
       }
     }
 
@@ -210,16 +230,19 @@ function simulateSequentialFeatureTrace(
     const lastMs = hist[hist.length - 1].ms;
     const restDays = Math.max(0, (refMs - lastMs) / 86400000);
 
-    const toRate = (sum: number, w: number) =>
-      clamp((sum + priorW * leagueAvg) / (w + priorW) / leagueAvg, 0.5, 2.1);
+    const toRate = (sum: number, w: number, denom: number) =>
+      clamp((sum + priorW * denom) / (w + priorW) / denom, 0.45, 2.2);
+
+    const venHomeBase = isHomeTarget && useCrossComp ? baseHome : baseAvg;
+    const venAwayBase = !isHomeTarget && useCrossComp ? baseAway : baseAvg;
 
     return {
-      attack: toRate(gfAll, wAll),
-      defense: toRate(gaAll, wAll),
-      homeAtk: toRate(gfH, wH),
-      homeDef: toRate(gaH, wH),
-      awayAtk: toRate(gfA, wA),
-      awayDef: toRate(gaA, wA),
+      attack: toRate(gfAll, wAll, baseAvg),
+      defense: toRate(gaAll, wAll, baseAvg),
+      homeAtk: toRate(gfH, wH, venHomeBase),
+      homeDef: toRate(gaH, wH, venHomeBase),
+      awayAtk: toRate(gfA, wA, venAwayBase),
+      awayDef: toRate(gaA, wA, venAwayBase),
       l5Ppg: l5Count > 0 ? pts5 / l5Count : 1.2,
       restDays,
       count: hist.length,
@@ -232,31 +255,50 @@ function simulateSequentialFeatureTrace(
     const hs = m.homeScore ?? 0;
     const as = m.awayScore ?? 0;
 
+    const hCanon = normalizeClubKey(m.homeTeamName) || m.homeTeamId;
+    const aCanon = normalizeClubKey(m.awayTeamName) || m.awayTeamId;
+    const hKey = useCrossComp ? hCanon : m.homeTeamId;
+    const aKey = useCrossComp ? aCanon : m.awayTeamId;
+
+    let rH = eloMap.get(hKey) ?? 1500;
+    let rA = eloMap.get(aKey) ?? 1500;
+    if (retention < 1) {
+      const lpH = lastPlayedMs.get(hKey);
+      if (lpH !== undefined && ms - lpH > 40 * 86400000) rH = 1500 + (rH - 1500) * retention;
+      const lpA = lastPlayedMs.get(aKey);
+      if (lpA !== undefined && ms - lpA > 40 * 86400000) rA = 1500 + (rA - 1500) * retention;
+    }
+
     const lStat = leagueGoals.get(m.leagueId);
-    const baseGoalRate =
-      lStat && lStat.count >= 10
-        ? clamp(lStat.sum / (lStat.count * 2), 0.95, 2.0)
-        : globalMatchesCount > 0
-          ? clamp(globalGoalsSum / (globalMatchesCount * 2), 0.95, 2.0)
-          : 1.32;
+    let baseHomeGoals = 1.48;
+    let baseAwayGoals = 1.18;
+    if (lStat && lStat.count >= 15) {
+      baseHomeGoals = clamp(lStat.hSum / lStat.count, 0.9, 2.1);
+      baseAwayGoals = clamp(lStat.aSum / lStat.count, 0.7, 1.8);
+    } else if (globalMatchesCount >= 15) {
+      baseHomeGoals = clamp(globalHomeSum / globalMatchesCount, 0.9, 2.1);
+      baseAwayGoals = clamp(globalAwaySum / globalMatchesCount, 0.7, 1.8);
+    }
+    const baseGoalRate = clamp((baseHomeGoals + baseAwayGoals) / 2, 0.95, 2.0);
+    if (!useCrossComp) {
+      baseHomeGoals = baseGoalRate * params.homeGoalBoost;
+      baseAwayGoals = baseGoalRate / Math.sqrt(params.homeGoalBoost);
+    }
 
-    const hStr = computeTeamStats(m.homeTeamId, ms, baseGoalRate);
-    const aStr = computeTeamStats(m.awayTeamId, ms, baseGoalRate);
+    const hStr = computeTeamStats(hKey, ms, baseHomeGoals, baseAwayGoals, true);
+    const aStr = computeTeamStats(aKey, ms, baseHomeGoals, baseAwayGoals, false);
 
-    const hAtk = 0.55 * hStr.homeAtk + 0.45 * hStr.attack;
-    const hDef = 0.55 * hStr.homeDef + 0.45 * hStr.defense;
-    const aAtk = 0.55 * aStr.awayAtk + 0.45 * aStr.attack;
-    const aDef = 0.55 * aStr.awayDef + 0.45 * aStr.defense;
+    const hAtk = vW * hStr.homeAtk + (1 - vW) * hStr.attack;
+    const hDef = vW * hStr.homeDef + (1 - vW) * hStr.defense;
+    const aAtk = vW * aStr.awayAtk + (1 - vW) * aStr.attack;
+    const aDef = vW * aStr.awayDef + (1 - vW) * aStr.defense;
 
     const hRestFactor = hStr.restDays !== null && hStr.restDays < 4 ? 0.96 : 1.0;
     const aRestFactor = aStr.restDays !== null && aStr.restDays < 4 ? 0.96 : 1.0;
 
-    const lambdaH = clamp(baseGoalRate * params.homeGoalBoost * hAtk * aDef * hRestFactor, 0.25, 4.2);
-    const lambdaA = clamp(
-      (baseGoalRate / Math.sqrt(params.homeGoalBoost)) * aAtk * hDef * aRestFactor,
-      0.2,
-      4.0,
-    );
+    const eloRatio = eloGamma > 0 ? Math.exp(eloGamma * ((rH + params.homeAdvantageElo - rA) / 400)) : 1.0;
+    const lambdaH = clamp(baseHomeGoals * hAtk * aDef * hRestFactor * eloRatio, 0.25, 4.2);
+    const lambdaA = clamp((baseAwayGoals * aAtk * hDef * aRestFactor) / eloRatio, 0.2, 4.0);
 
     let pH = 0;
     let pD = 0;
@@ -278,10 +320,8 @@ function simulateSequentialFeatureTrace(
     pD *= invMass;
     pA *= invMass;
 
-    const rH = eloMap.get(m.homeTeamId) ?? 1500;
-    const rA = eloMap.get(m.awayTeamId) ?? 1500;
     const eloDiff = rH + params.homeAdvantageElo - rA;
-    const eloDraw = clamp(0.28 * Math.exp(-(eloDiff * eloDiff) / (2 * 260 * 260)), 0.14, 0.31);
+    const eloDraw = clamp(0.275 * Math.exp(-(eloDiff * eloDiff) / (2 * 260 * 260)), 0.14, 0.31);
     const eloExp = 1 / (1 + Math.pow(10, -eloDiff / 400));
     const eloHome = (1 - eloDraw) * eloExp;
     const eloAway = (1 - eloDraw) * (1 - eloExp);
@@ -323,18 +363,25 @@ function simulateSequentialFeatureTrace(
     const actualH = hs > as ? 1 : hs === as ? 0.5 : 0;
     const goalDiff = Math.abs(hs - as);
     const movMultiplier = goalDiff <= 1 ? 1 : Math.log(goalDiff + 1);
-    const k = 24 * movMultiplier;
-    eloMap.set(m.homeTeamId, rH + k * (actualH - expH));
-    eloMap.set(m.awayTeamId, rA + k * (1 - actualH - (1 - expH)));
+    const k = kBase * movMultiplier;
+    eloMap.set(hKey, rH + k * (actualH - expH));
+    eloMap.set(aKey, rA + k * (1 - actualH - (1 - expH)));
+    lastPlayedMs.set(hKey, ms);
+    lastPlayedMs.set(aKey, ms);
 
-    if (!teamHistory.has(m.homeTeamId)) teamHistory.set(m.homeTeamId, []);
-    teamHistory.get(m.homeTeamId)!.push({ ms, isHome: true, gf: hs, ga: as });
-    if (!teamHistory.has(m.awayTeamId)) teamHistory.set(m.awayTeamId, []);
-    teamHistory.get(m.awayTeamId)!.push({ ms, isHome: false, gf: as, ga: hs });
+    if (!teamHistory.has(hKey)) teamHistory.set(hKey, []);
+    teamHistory.get(hKey)!.push({ ms, isHome: true, gf: hs, ga: as, oppElo: rA });
+    if (!teamHistory.has(aKey)) teamHistory.set(aKey, []);
+    teamHistory.get(aKey)!.push({ ms, isHome: false, gf: as, ga: hs, oppElo: rH });
 
-    const prevL = leagueGoals.get(m.leagueId) ?? { sum: 0, count: 0 };
-    leagueGoals.set(m.leagueId, { sum: prevL.sum + hs + as, count: prevL.count + 1 });
-    globalGoalsSum += hs + as;
+    const prevL = leagueGoals.get(m.leagueId) ?? { hSum: 0, aSum: 0, count: 0 };
+    leagueGoals.set(m.leagueId, {
+      hSum: prevL.hSum + hs,
+      aSum: prevL.aSum + as,
+      count: prevL.count + 1,
+    });
+    globalHomeSum += hs;
+    globalAwaySum += as;
     globalMatchesCount += 1;
   }
 
@@ -908,25 +955,26 @@ export function runCandidateChallengerSearch(
     {
       ...championParams,
       version: `${championParams.version}-cand-A`,
-      rho: -0.14,
-      eloBlendWeight: 0.3,
-      timeDecayHalfLifeDays: 45,
+      rho: -0.12,
+      eloBlendWeight: 0.48,
+      eloLambdaGamma: 0.38,
+      opponentAdjustAlpha: 0.6,
     },
     {
       ...championParams,
       version: `${championParams.version}-cand-B`,
-      rho: -0.09,
-      homeAdvantageElo: 70,
-      eloBlendWeight: 0.22,
-      timeDecayHalfLifeDays: 75,
+      rho: -0.10,
+      homeAdvantageElo: 44,
+      eloBlendWeight: 0.42,
+      timeDecayHalfLifeDays: 120,
     },
     {
       ...championParams,
       version: `${championParams.version}-cand-C`,
-      rho: -0.12,
-      homeGoalBoost: 1.16,
-      eloBlendWeight: 0.28,
-      shrinkagePriorMatches: 5,
+      rho: -0.11,
+      eloBlendWeight: 0.50,
+      shrinkagePriorMatches: 8,
+      venueSplitWeight: 0.22,
     },
   ];
 

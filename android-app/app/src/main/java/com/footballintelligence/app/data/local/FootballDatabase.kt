@@ -33,7 +33,9 @@ data class MatchEntity(
     val updatedAtIso: String,
     val validationStatus: String,
     val authoritativeStatus: String = "UNKNOWN",
-    val statusReason: String? = null
+    val statusReason: String? = null,
+    val liveMinute: Int? = null,
+    val livePeriod: String? = null
 )
 
 @Entity(tableName = "standings")
@@ -96,6 +98,9 @@ interface FootballDao {
     @Query("SELECT * FROM matches")
     suspend fun getAllMatchesSnapshot(): List<MatchEntity>
 
+    @Query("SELECT COUNT(*) FROM matches WHERE status = 'completed'")
+    suspend fun getCompletedMatchCount(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMatches(matches: List<MatchEntity>)
 
@@ -147,7 +152,7 @@ interface FootballDao {
         SavedPredictionEntity::class,
         AppNotificationEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class FootballDatabase : RoomDatabase() {
@@ -157,6 +162,13 @@ abstract class FootballDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: FootballDatabase? = null
 
+        private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE matches ADD COLUMN liveMinute INTEGER")
+                db.execSQL("ALTER TABLE matches ADD COLUMN livePeriod TEXT")
+            }
+        }
+
         fun getInstance(context: Context): FootballDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -164,6 +176,7 @@ abstract class FootballDatabase : RoomDatabase() {
                     FootballDatabase::class.java,
                     "football_intelligence.db"
                 )
+                    .addMigrations(MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

@@ -108,8 +108,8 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.4.${{ github.run_number }}
-          name: Football Intelligence v1.4.${{ github.run_number }}
+          tag_name: v1.5.${{ github.run_number }}
+          name: Football Intelligence v1.5.${{ github.run_number }}
           files: |
             android-app/app/build/outputs/apk/debug/app-debug.apk
             android-app/app/build/outputs/apk/release/app-release.apk

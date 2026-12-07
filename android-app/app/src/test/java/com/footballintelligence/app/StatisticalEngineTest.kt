@@ -2,6 +2,7 @@ package com.footballintelligence.app
 
 import com.footballintelligence.app.engine.CanonicalFixtureStatus
 import com.footballintelligence.app.engine.EngineMatch
+import com.footballintelligence.app.engine.EngineStanding
 import com.footballintelligence.app.engine.ModelParameters
 import com.footballintelligence.app.engine.MostLikelyOutcome
 import com.footballintelligence.app.engine.StatisticalEngine
@@ -228,5 +229,58 @@ class StatisticalEngineTest {
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         assertTrue("Expected testCount > 200", suite.testCount > 200)
         assertTrue("Expected fast O(N) holdout under 3s, was ${elapsedMs}ms", elapsedMs < 3000L)
+    }
+
+    @Test
+    fun newClubAliasesUnifyCleanly() {
+        assertTrue(StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey("Genoa CFC"), StatisticalEngine.normalizeClubKey("Genoa")))
+        assertTrue(StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey("Bologna 1909"), StatisticalEngine.normalizeClubKey("Bologna FC")))
+        assertTrue(StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey("SK Slavia Praha"), StatisticalEngine.normalizeClubKey("Slavia Prague")))
+        assertTrue(StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey("Real Racing Club de Santander"), StatisticalEngine.normalizeClubKey("Racing Santander")))
+        assertTrue(StatisticalEngine.clubsMatch(StatisticalEngine.normalizeClubKey("PSV"), StatisticalEngine.normalizeClubKey("PSV Eindhoven")))
+    }
+
+    @Test
+    fun standingsPriorAndLiveThreeNilBayesianUpdateWorkCleanly() {
+        val history = sampleMatches()
+        val liveMatch = EngineMatch(
+            id = "live-3-0",
+            leagueId = "eng.1",
+            kickoffEpochMs = nowMs - 50 * 60_000L,
+            status = "live",
+            homeTeamId = "E",
+            homeTeamName = "Team E",
+            awayTeamId = "A",
+            awayTeamName = "Team A",
+            homeScore = 3,
+            awayScore = 0,
+            sourceName = "UnitTest",
+            validationStatus = "partial",
+            authoritativeStatus = CanonicalFixtureStatus.LIVE,
+            liveMinute = 45,
+            livePeriod = "HT"
+        )
+        val preMatch = StatisticalEngine.predictMatch(liveMatch, history)
+        assertTrue("Pre-match underdog E should trail A before score conditioning", preMatch.awayWinProb > preMatch.homeWinProb)
+
+        val liveAdjusted = StatisticalEngine.applyLiveInPlayEstimate(liveMatch, preMatch, nowMs)
+        assertTrue(liveAdjusted.isLiveAdjusted)
+        assertEquals(3, liveAdjusted.liveHomeScore)
+        assertEquals(0, liveAdjusted.liveAwayScore)
+        assertEquals(45, liveAdjusted.liveMinute)
+        assertTrue("Leading 3-0 at halftime must heavily favor home side (>85%)", liveAdjusted.homeWinProb > 0.85)
+        assertEquals(MostLikelyOutcome.HOME_WIN, liveAdjusted.mostLikelyOutcome)
+
+        val live65 = StatisticalEngine.applyLiveInPlayEstimate(liveMatch.copy(liveMinute = 65, livePeriod = "2H"), preMatch, nowMs)
+        assertTrue("Leading 3-0 at 65' must exceed 94%", live65.homeWinProb > 0.94)
+
+        val standings = listOf(
+            EngineStanding("eng.1:E", "eng.1", 1, "Team E", 15, 22, 38),
+            EngineStanding("eng.1:A", "eng.1", 12, "Team A", 15, -6, 17)
+        )
+        val partialUpcoming = liveMatch.copy(status = "scheduled", homeScore = null, awayScore = null, kickoffEpochMs = nowMs + 7_200_000L, authoritativeStatus = CanonicalFixtureStatus.SCHEDULED)
+        val withStandings = StatisticalEngine.predictMatch(partialUpcoming, emptyList(), standings = standings)
+        assertTrue(withStandings.homeElo > withStandings.awayElo)
+        assertTrue(withStandings.homeWinProb > withStandings.awayWinProb)
     }
 }

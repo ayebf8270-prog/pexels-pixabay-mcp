@@ -17,6 +17,7 @@ import {
   computeChronologicalEloMap,
   computeLiveInPlayEstimate,
   DEFAULT_CHAMPION_PARAMS,
+  deriveMostLikelyOutcome,
   predictMatch,
 } from './src/engine/statistics.ts';
 import type {
@@ -132,14 +133,38 @@ app.get('/api/football/overview', async (_req, res) => {
       .slice(0, 80);
 
     const predictions = upcomingConfirmed.map((m) =>
-      predictMatch(m, completed, activeChampionParams, eloMap, mlOverride),
+      predictMatch(m, completed, activeChampionParams, eloMap, mlOverride, dataset.standings),
     );
 
-    // Strictly confirmed in-play live fixtures separated cleanly
+    // Strictly confirmed in-play live fixtures with Bayesian live score-state updates
     const liveMatches = matches.filter((m) => isConfirmedLiveFixture(m, nowMs));
-    const livePredictions = liveMatches.map((m) =>
-      predictMatch(m, completed, activeChampionParams, eloMap, mlOverride),
-    );
+    const livePredictions = liveMatches.map((m) => {
+      const base = predictMatch(
+        m,
+        completed,
+        activeChampionParams,
+        eloMap,
+        mlOverride,
+        dataset.standings,
+      );
+      const liveEst = computeLiveInPlayEstimate(m, base, nowMs);
+      if (!liveEst) return base;
+      const liveOutcome = deriveMostLikelyOutcome(
+        liveEst.homeWinProb,
+        liveEst.drawProb,
+        liveEst.awayWinProb,
+      );
+      return {
+        ...base,
+        homeWinProb: liveEst.homeWinProb,
+        drawProb: liveEst.drawProb,
+        awayWinProb: liveEst.awayWinProb,
+        mostLikelyOutcome: liveOutcome.mostLikelyOutcome,
+        mostLikelyProb: liveOutcome.mostLikelyProb,
+        expectedHomeGoals: liveEst.remainingLambdaH,
+        expectedAwayGoals: liveEst.remainingLambdaA,
+      };
+    });
 
     // Persist immutable pre-kickoff prediction snapshots automatically
     const matchesById = new Map<string, FootballMatch>();

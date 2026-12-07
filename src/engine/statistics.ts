@@ -14,17 +14,23 @@ import type {
   OutcomeCode,
   ScorelineProbability,
   TeamAnalysisProfile,
+  TeamStandingRow,
   WindowMetrics,
 } from './types.ts';
 
 export const DEFAULT_CHAMPION_PARAMS: ModelParameters = {
-  version: 'v1.3-dixon-coles-selective',
+  version: 'v1.4-elo-coupled-dc',
   rho: -0.11,
-  homeAdvantageElo: 35,
-  homeGoalBoost: 1.12,
-  eloBlendWeight: 0.3,
-  timeDecayHalfLifeDays: 75,
-  shrinkagePriorMatches: 3,
+  homeAdvantageElo: 40,
+  homeGoalBoost: 1.08,
+  eloBlendWeight: 0.45,
+  timeDecayHalfLifeDays: 150,
+  shrinkagePriorMatches: 7,
+  eloKFactor: 22,
+  eloLambdaGamma: 0.35,
+  opponentAdjustAlpha: 0.55,
+  venueSplitWeight: 0.25,
+  offseasonEloRetention: 0.85,
 };
 
 export const BASELINE_POISSON_PARAMS: ModelParameters = {
@@ -152,20 +158,19 @@ export function dixonColesTau(
   return 1;
 }
 
-function isSameClubSide(
+function canonicalClubKey(teamId: string, teamName: string): string {
+  const norm = normalizeClubKey(teamName);
+  return norm || teamId;
+}
+
+function isSameClubIdentity(
   matchTeamId: string,
   matchTeamName: string,
-  matchLeagueId: string,
   targetTeamId: string,
   targetClubKey: string,
-  targetLeagueId: string,
 ): boolean {
   if (matchTeamId === targetTeamId) return true;
-  return (
-    Boolean(targetClubKey) &&
-    matchLeagueId === targetLeagueId &&
-    normalizeClubKey(matchTeamName) === targetClubKey
-  );
+  return Boolean(targetClubKey) && canonicalClubKey(matchTeamId, matchTeamName) === targetClubKey;
 }
 
 export function computeChronologicalEloMap(
@@ -173,6 +178,10 @@ export function computeChronologicalEloMap(
   params: ModelParameters,
 ): Map<string, number> {
   const elo = new Map<string, number>();
+  const lastPlayedMs = new Map<string, number>();
+  const kBase = params.eloKFactor ?? 22;
+  const retention = params.offseasonEloRetention ?? 0.85;
+
   const sorted = [...completedMatches]
     .filter(
       (m) =>
@@ -184,8 +193,24 @@ export function computeChronologicalEloMap(
     .sort((a, b) => Date.parse(a.kickoffIso) - Date.parse(b.kickoffIso));
 
   for (const m of sorted) {
-    const rH = elo.get(m.homeTeamId) ?? 1500;
-    const rA = elo.get(m.awayTeamId) ?? 1500;
+    const ms = Date.parse(m.kickoffIso);
+    const hKey = canonicalClubKey(m.homeTeamId, m.homeTeamName);
+    const aKey = canonicalClubKey(m.awayTeamId, m.awayTeamName);
+
+    let rH = elo.get(hKey) ?? elo.get(m.homeTeamId) ?? 1500;
+    let rA = elo.get(aKey) ?? elo.get(m.awayTeamId) ?? 1500;
+
+    if (retention < 1) {
+      const lpH = lastPlayedMs.get(hKey);
+      if (lpH !== undefined && ms - lpH > 40 * 86_400_000) {
+        rH = 1500 + (rH - 1500) * retention;
+      }
+      const lpA = lastPlayedMs.get(aKey);
+      if (lpA !== undefined && ms - lpA > 40 * 86_400_000) {
+        rA = 1500 + (rA - 1500) * retention;
+      }
+    }
+
     const hs = m.homeScore ?? 0;
     const as = m.awayScore ?? 0;
 
@@ -196,10 +221,18 @@ export function computeChronologicalEloMap(
       goalDiff <= 1
         ? 1
         : Math.log(goalDiff + 1) * (2.2 / ((hs > as ? rH - rA : rA - rH) * 0.001 + 2.2));
-    const kFactor = 24 * movMultiplier;
+    const kFactor = kBase * movMultiplier;
 
-    elo.set(m.homeTeamId, rH + kFactor * (actualH - expH));
-    elo.set(m.awayTeamId, rA + kFactor * (1 - actualH - (1 - expH)));
+    const nextH = rH + kFactor * (actualH - expH);
+    const nextA = rA + kFactor * (1 - actualH - (1 - expH));
+    elo.set(hKey, nextH);
+    elo.set(`${m.leagueId}:${hKey}`, nextH);
+    elo.set(m.homeTeamId, nextH);
+    elo.set(aKey, nextA);
+    elo.set(`${m.leagueId}:${aKey}`, nextA);
+    elo.set(m.awayTeamId, nextA);
+    lastPlayedMs.set(hKey, ms);
+    lastPlayedMs.set(aKey, ms);
   }
 
   return elo;
@@ -235,18 +268,18 @@ function summarizeWindow(
   const formChars: string[] = [];
 
   for (const m of matches) {
-    const isHome = isSameClubSide(
+    const isHome = isSameClubIdentity(
       m.homeTeamId,
       m.homeTeamName,
-      m.leagueId,
       teamId,
       teamClubKey,
-      leagueId,
     );
     const scored = (isHome ? m.homeScore : m.awayScore) ?? 0;
     const conceded = (isHome ? m.awayScore : m.homeScore) ?? 0;
     const oppId = isHome ? m.awayTeamId : m.homeTeamId;
-    oppEloSum += eloMap.get(oppId) ?? 1500;
+    const oppName = isHome ? m.awayTeamName : m.homeTeamName;
+    const oppKey = canonicalClubKey(oppId, oppName);
+    oppEloSum += eloMap.get(oppKey) ?? eloMap.get(oppId) ?? 1500;
 
     gf += scored;
     ga += conceded;
@@ -287,7 +320,8 @@ export function buildTeamProfile(
 ): TeamAnalysisProfile {
   const refMs = Date.parse(referenceIso);
   const safeRefMs = Number.isFinite(refMs) ? refMs : Date.now();
-  const teamClubKey = normalizeClubKey(teamName);
+  const teamClubKey = canonicalClubKey(teamId, teamName);
+  const oppAlpha = params.opponentAdjustAlpha ?? 0.55;
 
   const completedPrior = priorMatches
     .filter(
@@ -302,56 +336,62 @@ export function buildTeamProfile(
   const eloMap = eloMapInput ?? computeChronologicalEloMap(completedPrior, params);
   const teamMatches = completedPrior.filter(
     (m) =>
-      isSameClubSide(m.homeTeamId, m.homeTeamName, m.leagueId, teamId, teamClubKey, leagueId) ||
-      isSameClubSide(m.awayTeamId, m.awayTeamName, m.leagueId, teamId, teamClubKey, leagueId),
+      isSameClubIdentity(m.homeTeamId, m.homeTeamName, teamId, teamClubKey) ||
+      isSameClubIdentity(m.awayTeamId, m.awayTeamName, teamId, teamClubKey),
   );
   const homeMatches = teamMatches.filter((m) =>
-    isSameClubSide(m.homeTeamId, m.homeTeamName, m.leagueId, teamId, teamClubKey, leagueId),
+    isSameClubIdentity(m.homeTeamId, m.homeTeamName, teamId, teamClubKey),
   );
   const awayMatches = teamMatches.filter((m) =>
-    isSameClubSide(m.awayTeamId, m.awayTeamName, m.leagueId, teamId, teamClubKey, leagueId),
+    isSameClubIdentity(m.awayTeamId, m.awayTeamName, teamId, teamClubKey),
   );
 
   const leagueMatches = completedPrior.filter((m) => m.leagueId === leagueId);
-  const pool = leagueMatches.length >= 10 ? leagueMatches : completedPrior;
-  let leagueAvgGoals = 1.38;
+  const pool = leagueMatches.length >= 15 ? leagueMatches : completedPrior;
+  let leagueHomeAvg = 1.48;
+  let leagueAwayAvg = 1.18;
   if (pool.length > 0) {
-    const totalGoals = pool.reduce((acc, m) => acc + (m.homeScore ?? 0) + (m.awayScore ?? 0), 0);
-    leagueAvgGoals = clamp(totalGoals / (pool.length * 2), 0.9, 2.2);
+    const hSum = pool.reduce((acc, m) => acc + (m.homeScore ?? 0), 0);
+    const aSum = pool.reduce((acc, m) => acc + (m.awayScore ?? 0), 0);
+    leagueHomeAvg = clamp(hSum / pool.length, 0.9, 2.1);
+    leagueAwayAvg = clamp(aSum / pool.length, 0.7, 1.8);
   }
+  const leagueAvgGoals = (leagueHomeAvg + leagueAwayAvg) / 2;
 
-  const computeWeightedRates = (subset: FootballMatch[]) => {
+  const computeWeightedRates = (subset: FootballMatch[], baselineDenom: number) => {
     let wSum = 0;
     let gfSum = 0;
     let gaSum = 0;
     const halfLife = Math.max(7, params.timeDecayHalfLifeDays);
-    for (const m of subset) {
+    for (const m of subset.slice(0, 38)) {
       const ageDays = Math.max(0, (safeRefMs - Date.parse(m.kickoffIso)) / 86400000);
       const w = Math.exp((-Math.LN2 * ageDays) / halfLife);
-      const isHome = isSameClubSide(
-        m.homeTeamId,
-        m.homeTeamName,
-        m.leagueId,
-        teamId,
-        teamClubKey,
-        leagueId,
-      );
-      gfSum += w * ((isHome ? m.homeScore : m.awayScore) ?? 0);
-      gaSum += w * ((isHome ? m.awayScore : m.homeScore) ?? 0);
+      const isHome = isSameClubIdentity(m.homeTeamId, m.homeTeamName, teamId, teamClubKey);
+      const oppId = isHome ? m.awayTeamId : m.homeTeamId;
+      const oppName = isHome ? m.awayTeamName : m.homeTeamName;
+      const oppKey = canonicalClubKey(oppId, oppName);
+      const oppElo = eloMap.get(oppKey) ?? eloMap.get(oppId) ?? 1500;
+      const oppDiff = (oppElo - 1500) / 400;
+      const rawGf = (isHome ? m.homeScore : m.awayScore) ?? 0;
+      const rawGa = (isHome ? m.awayScore : m.homeScore) ?? 0;
+      const adjGf = rawGf * (oppAlpha > 0 ? Math.exp(oppAlpha * oppDiff) : 1);
+      const adjGa = rawGa * (oppAlpha > 0 ? Math.exp(-oppAlpha * oppDiff) : 1);
+      gfSum += w * adjGf;
+      gaSum += w * adjGa;
       wSum += w;
     }
     const priorW = params.shrinkagePriorMatches;
-    const smoothedGf = (gfSum + priorW * leagueAvgGoals) / (wSum + priorW);
-    const smoothedGa = (gaSum + priorW * leagueAvgGoals) / (wSum + priorW);
+    const smoothedGf = (gfSum + priorW * baselineDenom) / (wSum + priorW);
+    const smoothedGa = (gaSum + priorW * baselineDenom) / (wSum + priorW);
     return {
-      attack: clamp(smoothedGf / leagueAvgGoals, 0.5, 2.1),
-      defense: clamp(smoothedGa / leagueAvgGoals, 0.5, 2.1),
+      attack: clamp(smoothedGf / baselineDenom, 0.45, 2.2),
+      defense: clamp(smoothedGa / baselineDenom, 0.45, 2.2),
     };
   };
 
-  const overall = computeWeightedRates(teamMatches);
-  const homeRates = computeWeightedRates(homeMatches);
-  const awayRates = computeWeightedRates(awayMatches);
+  const overall = computeWeightedRates(teamMatches, leagueAvgGoals);
+  const homeRates = computeWeightedRates(homeMatches, leagueHomeAvg);
+  const awayRates = computeWeightedRates(awayMatches, leagueAwayAvg);
 
   let restDays: number | null = null;
   if (teamMatches.length > 0) {
@@ -362,28 +402,13 @@ export function buildTeamProfile(
   const dataQuality: 'high' | 'moderate' | 'insufficient' =
     teamMatches.length >= 10 ? 'high' : teamMatches.length >= 3 ? 'moderate' : 'insufficient';
 
-  // Resolve Elo via exact ID or matched historical entry
-  let resolvedElo = eloMap.get(teamId);
-  if (resolvedElo === undefined && teamMatches.length > 0) {
-    const latest = teamMatches[0];
-    const matchedId = isSameClubSide(
-      latest.homeTeamId,
-      latest.homeTeamName,
-      latest.leagueId,
-      teamId,
-      teamClubKey,
-      leagueId,
-    )
-      ? latest.homeTeamId
-      : latest.awayTeamId;
-    resolvedElo = eloMap.get(matchedId);
-  }
+  const resolvedElo = eloMap.get(teamClubKey) ?? eloMap.get(teamId) ?? 1500;
 
   return {
     teamId,
     teamName,
     leagueId,
-    eloRating: Math.round(resolvedElo ?? 1500),
+    eloRating: Math.round(resolvedElo),
     attackStrength: roundTo(overall.attack, 3),
     defenseWeakness: roundTo(overall.defense, 3),
     homeAttackStrength: roundTo(homeRates.attack, 3),
@@ -400,12 +425,36 @@ export function buildTeamProfile(
   };
 }
 
+function resolveStandingsAnchoredElo(
+  eloRating: number,
+  priorMatchesCount: number,
+  teamId: string,
+  teamName: string,
+  leagueId: string,
+  standings?: TeamStandingRow[],
+): number {
+  if (!standings || standings.length === 0) return eloRating;
+  const clubKey = normalizeClubKey(teamName);
+  const row = standings.find(
+    (s) =>
+      s.leagueId === leagueId &&
+      (s.teamId === teamId || (Boolean(clubKey) && normalizeClubKey(s.teamName) === clubKey)),
+  );
+  if (!row || row.played < 3) return eloRating;
+  const ppg = row.points / row.played;
+  const gdPg = row.goalDifference / row.played;
+  const tableElo = clamp(1500 + (ppg - 1.37) * 165 + gdPg * 65, 1280, 1820);
+  const tableWeight = clamp((24 - priorMatchesCount) / 36, 0.08, 0.55);
+  return Math.round((1 - tableWeight) * eloRating + tableWeight * tableElo);
+}
+
 export function predictMatch(
   match: FootballMatch,
   historicalMatches: FootballMatch[],
   params: ModelParameters = DEFAULT_CHAMPION_PARAMS,
   eloMapInput?: Map<string, number>,
   trainedMlModel?: TrainedLogisticModel | null,
+  standings?: TeamStandingRow[],
 ): MatchPrediction {
   const refMs = Date.parse(match.kickoffIso);
   const safeRefMs = Number.isFinite(refMs) ? refMs : Date.now();
@@ -437,19 +486,40 @@ export function predictMatch(
     eloMap,
   );
 
+  const effectiveHomeElo = resolveStandingsAnchoredElo(
+    homeProfile.eloRating,
+    homeProfile.last20.matchesCount,
+    match.homeTeamId,
+    match.homeTeamName,
+    match.leagueId,
+    standings,
+  );
+  const effectiveAwayElo = resolveStandingsAnchoredElo(
+    awayProfile.eloRating,
+    awayProfile.last20.matchesCount,
+    match.awayTeamId,
+    match.awayTeamName,
+    match.leagueId,
+    standings,
+  );
+
   const leagueMatches = priorMatches.filter((m) => m.leagueId === match.leagueId);
-  const pool = leagueMatches.length >= 10 ? leagueMatches : priorMatches;
-  let baseGoalRate = 1.32;
+  const pool = leagueMatches.length >= 15 ? leagueMatches : priorMatches;
+  let baseHomeGoals = 1.48;
+  let baseAwayGoals = 1.18;
   if (pool.length > 0) {
-    const totalGoals = pool.reduce((acc, m) => acc + (m.homeScore ?? 0) + (m.awayScore ?? 0), 0);
-    baseGoalRate = clamp(totalGoals / (pool.length * 2), 0.95, 2.0);
+    const hSum = pool.reduce((acc, m) => acc + (m.homeScore ?? 0), 0);
+    const aSum = pool.reduce((acc, m) => acc + (m.awayScore ?? 0), 0);
+    baseHomeGoals = clamp(hSum / pool.length, 0.9, 2.1);
+    baseAwayGoals = clamp(aSum / pool.length, 0.7, 1.8);
   }
 
   // Combine overall + venue-specific strengths
-  const homeAttack = 0.55 * homeProfile.homeAttackStrength + 0.45 * homeProfile.attackStrength;
-  const homeDefense = 0.55 * homeProfile.homeDefenseWeakness + 0.45 * homeProfile.defenseWeakness;
-  const awayAttack = 0.55 * awayProfile.awayAttackStrength + 0.45 * awayProfile.attackStrength;
-  const awayDefense = 0.55 * awayProfile.awayDefenseWeakness + 0.45 * awayProfile.defenseWeakness;
+  const vW = clamp(params.venueSplitWeight ?? 0.25, 0, 0.75);
+  const homeAttack = vW * homeProfile.homeAttackStrength + (1 - vW) * homeProfile.attackStrength;
+  const homeDefense = vW * homeProfile.homeDefenseWeakness + (1 - vW) * homeProfile.defenseWeakness;
+  const awayAttack = vW * awayProfile.awayAttackStrength + (1 - vW) * awayProfile.attackStrength;
+  const awayDefense = vW * awayProfile.awayDefenseWeakness + (1 - vW) * awayProfile.defenseWeakness;
 
   // Rest-day adjustment (mild fatigue if < 4 days rest)
   const homeRestFactor =
@@ -458,41 +528,13 @@ export function predictMatch(
     awayProfile.restDays !== null && awayProfile.restDays < 4 ? 0.96 : 1.0;
 
   // H2H historical summary strictly before kickoff
-  const homeClubKey = normalizeClubKey(match.homeTeamName);
-  const awayClubKey = normalizeClubKey(match.awayTeamName);
+  const homeClubKey = canonicalClubKey(match.homeTeamId, match.homeTeamName);
+  const awayClubKey = canonicalClubKey(match.awayTeamId, match.awayTeamName);
   const h2hMatches = priorMatches.filter((m) => {
-    const hMatchHome = isSameClubSide(
-      m.homeTeamId,
-      m.homeTeamName,
-      m.leagueId,
-      match.homeTeamId,
-      homeClubKey,
-      match.leagueId,
-    );
-    const aMatchAway = isSameClubSide(
-      m.awayTeamId,
-      m.awayTeamName,
-      m.leagueId,
-      match.awayTeamId,
-      awayClubKey,
-      match.leagueId,
-    );
-    const hMatchAway = isSameClubSide(
-      m.awayTeamId,
-      m.awayTeamName,
-      m.leagueId,
-      match.homeTeamId,
-      homeClubKey,
-      match.leagueId,
-    );
-    const aMatchHome = isSameClubSide(
-      m.homeTeamId,
-      m.homeTeamName,
-      m.leagueId,
-      match.awayTeamId,
-      awayClubKey,
-      match.leagueId,
-    );
+    const hMatchHome = isSameClubIdentity(m.homeTeamId, m.homeTeamName, match.homeTeamId, homeClubKey);
+    const aMatchAway = isSameClubIdentity(m.awayTeamId, m.awayTeamName, match.awayTeamId, awayClubKey);
+    const hMatchAway = isSameClubIdentity(m.awayTeamId, m.awayTeamName, match.homeTeamId, homeClubKey);
+    const aMatchHome = isSameClubIdentity(m.homeTeamId, m.homeTeamName, match.awayTeamId, awayClubKey);
     return (hMatchHome && aMatchAway) || (hMatchAway && aMatchHome);
   });
 
@@ -505,13 +547,11 @@ export function predictMatch(
     if (hs === as) {
       h2hDraws++;
     } else {
-      const homeWasCurrentHome = isSameClubSide(
+      const homeWasCurrentHome = isSameClubIdentity(
         hm.homeTeamId,
         hm.homeTeamName,
-        hm.leagueId,
         match.homeTeamId,
         homeClubKey,
-        match.leagueId,
       );
       if ((homeWasCurrentHome && hs > as) || (!homeWasCurrentHome && as > hs)) {
         h2hHomeWins++;
@@ -521,13 +561,17 @@ export function predictMatch(
     }
   }
 
+  const eloGamma = params.eloLambdaGamma ?? 0.35;
+  const eloLambdaRatio = Math.exp(
+    eloGamma * ((effectiveHomeElo + params.homeAdvantageElo - effectiveAwayElo) / 400),
+  );
   const lambdaHome = clamp(
-    baseGoalRate * params.homeGoalBoost * homeAttack * awayDefense * homeRestFactor,
+    baseHomeGoals * homeAttack * awayDefense * homeRestFactor * eloLambdaRatio,
     0.25,
     4.2,
   );
   const lambdaAway = clamp(
-    (baseGoalRate / Math.sqrt(params.homeGoalBoost)) * awayAttack * homeDefense * awayRestFactor,
+    (baseAwayGoals * awayAttack * homeDefense * awayRestFactor) / eloLambdaRatio,
     0.2,
     4.0,
   );
@@ -574,13 +618,13 @@ export function predictMatch(
   }
 
   // Elo prior probability (with Davidson-style draw curve)
-  const eloDiff = homeProfile.eloRating + params.homeAdvantageElo - awayProfile.eloRating;
-  const eloDraw = clamp(0.28 * Math.exp(-(eloDiff * eloDiff) / (2 * 260 * 260)), 0.14, 0.31);
+  const eloDiff = effectiveHomeElo + params.homeAdvantageElo - effectiveAwayElo;
+  const eloDraw = clamp(0.275 * Math.exp(-(eloDiff * eloDiff) / (2 * 260 * 260)), 0.14, 0.31);
   const eloExpect = 1 / (1 + Math.pow(10, -eloDiff / 400));
   const eloHome = (1 - eloDraw) * eloExpect;
   const eloAway = (1 - eloDraw) * (1 - eloExpect);
 
-  const wElo = clamp(params.eloBlendWeight, 0, 0.6);
+  const wElo = clamp(params.eloBlendWeight, 0, 0.65);
   let rawHome = (1 - wElo) * poissonHome + wElo * eloHome;
   let rawDraw = (1 - wElo) * poissonDraw + wElo * eloDraw;
   let rawAway = (1 - wElo) * poissonAway + wElo * eloAway;
@@ -592,8 +636,8 @@ export function predictMatch(
       dcHome: rawHome,
       dcDraw: rawDraw,
       dcAway: rawAway,
-      homeElo: homeProfile.eloRating,
-      awayElo: awayProfile.eloRating,
+      homeElo: effectiveHomeElo,
+      awayElo: effectiveAwayElo,
       homeAdvElo: params.homeAdvantageElo,
       lambdaHome,
       lambdaAway,
@@ -682,12 +726,12 @@ export function predictMatch(
   const explanationEn =
     dataQuality === 'insufficient'
       ? `Insufficient historical sample for one or both teams (${homeProfile.last20.matchesCount} vs ${awayProfile.last20.matchesCount} prior matches); shrinkage toward league baseline applied. Highest calibrated probability: ${outcomeLabelEn} (${Math.round(mostLikelyProb * 100)}%) — not a guarantee.`
-      : `${match.homeTeamName} (Elo ${homeProfile.eloRating}, L5 PPG ${homeProfile.last5.pointsPerGame}) vs ${match.awayTeamName} (Elo ${awayProfile.eloRating}, L5 PPG ${awayProfile.last5.pointsPerGame}). Most likely outcome: ${outcomeLabelEn} (${Math.round(mostLikelyProb * 100)}%). Expected goals ${roundTo(lambdaHome, 2)}–${roundTo(lambdaAway, 2)}; calibrated probabilities are estimates, not guarantees.`;
+      : `${match.homeTeamName} (Elo ${effectiveHomeElo}, L5 PPG ${homeProfile.last5.pointsPerGame}) vs ${match.awayTeamName} (Elo ${effectiveAwayElo}, L5 PPG ${awayProfile.last5.pointsPerGame}). Most likely outcome: ${outcomeLabelEn} (${Math.round(mostLikelyProb * 100)}%). Expected goals ${roundTo(lambdaHome, 2)}–${roundTo(lambdaAway, 2)}; calibrated probabilities are estimates, not guarantees.`;
 
   const explanationAr =
     dataQuality === 'insufficient'
       ? `البيانات التاريخية غير كافية لأحد الفريقين أو كليهما (${homeProfile.last20.matchesCount} مقابل ${awayProfile.last20.matchesCount} مباراة سابقة)؛ تم تطبيق انكماش بايزي نحو متوسط الدوري. الاحتمال الأعلى: ${outcomeLabelAr} (${Math.round(mostLikelyProb * 100)}%) — تقدير إحصائي وليس ضماناً.`
-      : `يستضيف ${match.homeTeamName} (إيلو ${homeProfile.eloRating}، نقاط آخر 5: ${homeProfile.last5.pointsPerGame}) فريق ${match.awayTeamName} (إيلو ${awayProfile.eloRating}، نقاط آخر 5: ${awayProfile.last5.pointsPerGame}). النتيجة الأرجح: ${outcomeLabelAr} (${Math.round(mostLikelyProb * 100)}%). الأهداف المتوقعة ${roundTo(lambdaHome, 2)} مقابل ${roundTo(lambdaAway, 2)} — احتمالات معايرة وليست نتائج مضمونة.`;
+      : `يستضيف ${match.homeTeamName} (إيلو ${effectiveHomeElo}، نقاط آخر 5: ${homeProfile.last5.pointsPerGame}) فريق ${match.awayTeamName} (إيلو ${effectiveAwayElo}، نقاط آخر 5: ${awayProfile.last5.pointsPerGame}). النتيجة الأرجح: ${outcomeLabelAr} (${Math.round(mostLikelyProb * 100)}%). الأهداف المتوقعة ${roundTo(lambdaHome, 2)} مقابل ${roundTo(lambdaAway, 2)} — احتمالات معايرة وليست نتائج مضمونة.`;
 
   return {
     matchId: match.id,
@@ -718,8 +762,8 @@ export function predictMatch(
     entropyUncertainty,
     confidenceLevel,
     dataQuality,
-    homeElo: homeProfile.eloRating,
-    awayElo: awayProfile.eloRating,
+    homeElo: effectiveHomeElo,
+    awayElo: effectiveAwayElo,
     h2hSummary: {
       played: h2hMatches.length,
       homeWins: h2hHomeWins,
@@ -731,17 +775,34 @@ export function predictMatch(
   };
 }
 
+export function estimateElapsedMatchMinute(match: FootballMatch, nowMs = Date.now()): number {
+  const clockMin = match.liveTelemetry?.minute;
+  if (typeof clockMin === 'number' && Number.isFinite(clockMin) && clockMin > 0) {
+    return clamp(clockMin, 1, 115);
+  }
+  const kickoffMs = Date.parse(match.kickoffIso);
+  if (!Number.isFinite(kickoffMs)) return 45;
+  const elapsedMin = Math.max(1, Math.round((nowMs - kickoffMs) / 60_000));
+  if (elapsedMin <= 45) return elapsedMin;
+  if (elapsedMin <= 62) return 45; // Typical halftime window
+  return clamp(elapsedMin - 16, 46, 90);
+}
+
 /**
  * In-play Bayesian score-state update separating observed live match state from remaining-time Poisson estimate.
  */
 export function computeLiveInPlayEstimate(
   match: FootballMatch,
   preMatchPrediction: MatchPrediction,
+  nowMs = Date.now(),
 ): { homeWinProb: number; drawProb: number; awayWinProb: number; remainingLambdaH: number; remainingLambdaA: number } | null {
-  if (match.status !== 'live' || !match.liveTelemetry) return null;
-  const { minute, homeRedCards, awayRedCards } = match.liveTelemetry;
-  const gH = match.homeScore ?? 0;
-  const gA = match.awayScore ?? 0;
+  if (match.status !== 'live') return null;
+  if (typeof match.homeScore !== 'number' || typeof match.awayScore !== 'number') return null;
+  const minute = estimateElapsedMatchMinute(match, nowMs);
+  const homeRedCards = match.liveTelemetry?.homeRedCards ?? 0;
+  const awayRedCards = match.liveTelemetry?.awayRedCards ?? 0;
+  const gH = match.homeScore;
+  const gA = match.awayScore;
   const remainingFrac = clamp((92 - minute) / 90, 0.02, 1.0);
 
   // Red card adjustments
@@ -754,11 +815,9 @@ export function computeLiveInPlayEstimate(
   let pH = 0;
   let pD = 0;
   let pA = 0;
-  let mass = 0;
   for (let i = 0; i <= 6; i++) {
     for (let j = 0; j <= 6; j++) {
       const p = poissonPmf(i, remLambdaH) * poissonPmf(j, remLambdaA);
-      mass += p;
       if (gH + i > gA + j) pH += p;
       else if (gH + i === gA + j) pD += p;
       else pA += p;

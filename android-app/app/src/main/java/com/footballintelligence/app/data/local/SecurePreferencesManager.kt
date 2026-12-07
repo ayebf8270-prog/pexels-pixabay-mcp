@@ -93,8 +93,8 @@ class SecurePreferencesManager(context: Context) {
     fun getChampionVersion(): String {
         cachedVersion?.let { return it }
         val v = runCatching {
-            getPrefs().getString("champion_version", "v1.3-dixon-coles-selective")
-        }.getOrNull() ?: "v1.3-dixon-coles-selective"
+            getPrefs().getString("champion_version", "v1.4-elo-coupled-dc")
+        }.getOrNull() ?: "v1.4-elo-coupled-dc"
         cachedVersion = v
         return v
     }

@@ -20,6 +20,7 @@ import com.footballintelligence.app.data.remote.EspnFootballApi
 import com.footballintelligence.app.data.remote.FootballDataApi
 import com.footballintelligence.app.data.repository.FootballRepository
 import com.footballintelligence.app.data.repository.toEngineMatch
+import com.footballintelligence.app.data.repository.toEngineStanding
 import com.footballintelligence.app.engine.EvaluationSummary
 import com.footballintelligence.app.engine.ModelParameters
 import com.footballintelligence.app.engine.PredictionOutput
@@ -54,7 +55,7 @@ data class FootballUiState(
     val predictions: List<PredictionOutput> = emptyList(),
     val livePredictions: List<PredictionOutput> = emptyList(),
     val savedPredictions: List<SavedPredictionEntity> = emptyList(),
-    val championSummary: EvaluationSummary = EvaluationSummary("v1.3-dixon-coles-selective", 0, 0.0, 0.0, 0.0),
+    val championSummary: EvaluationSummary = EvaluationSummary("v1.4-elo-coupled-dc", 0, 0.0, 0.0, 0.0),
     val baselineSummary: EvaluationSummary = EvaluationSummary("v1.0-poisson-base", 0, 0.0, 0.0, 0.0),
     val splitReport: SplitEvaluationReport? = null,
     val notifications: List<AppNotificationEntity> = emptyList(),
@@ -67,7 +68,7 @@ private data class AnalyticsSnapshot(
     val matches: List<MatchEntity> = emptyList(),
     val predictions: List<PredictionOutput> = emptyList(),
     val livePredictions: List<PredictionOutput> = emptyList(),
-    val championSummary: EvaluationSummary = EvaluationSummary("v1.3-dixon-coles-selective", 0, 0.0, 0.0, 0.0),
+    val championSummary: EvaluationSummary = EvaluationSummary("v1.4-elo-coupled-dc", 0, 0.0, 0.0, 0.0),
     val baselineSummary: EvaluationSummary = EvaluationSummary("v1.0-poisson-base", 0, 0.0, 0.0, 0.0),
     val splitReport: SplitEvaluationReport? = null
 )
@@ -107,6 +108,7 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
     private val saveStatusFlow = MutableStateFlow<String?>(null)
 
     private val matchesFlow = repo.observeMatches().distinctUntilChanged()
+    private val standingsFlow = repo.observeStandings().distinctUntilChanged()
 
     /**
      * Heavy ML / Poisson / Holdout computations run strictly on Dispatchers.Default and are
@@ -114,12 +116,13 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
      */
     private val analyticsStateFlow: StateFlow<AnalyticsSnapshot> = combine(
         matchesFlow,
+        standingsFlow,
         championParamsFlow
-    ) { matches, params ->
-        matches to params
+    ) { matches, standings, params ->
+        Triple(matches, standings, params)
     }
         .conflate()
-        .map { (matches, params) -> computeAnalyticsSnapshot(matches, params) }
+        .map { (matches, standings, params) -> computeAnalyticsSnapshot(matches, standings, params) }
         .flowOn(Dispatchers.Default)
         .stateIn(
             viewModelScope,
@@ -153,7 +156,7 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
 
     private val dbFeedsFlow = combine(
         matchesFlow,
-        repo.observeStandings().distinctUntilChanged(),
+        standingsFlow,
         repo.observeNotifications().distinctUntilChanged(),
         repo.observeSavedPredictions().distinctUntilChanged()
     ) { matches, standings, notifications, savedPredictions ->
@@ -206,7 +209,15 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
             val mins = prefs.getNotifyMinutesBefore()
             val hasKey = prefs.getFootballDataApiKey().isNotBlank()
             val url = prefs.getBackendServerUrl()
-            val params = ModelParameters(version = prefs.getChampionVersion(), rho = prefs.getChampionRho())
+            val storedVersion = prefs.getChampionVersion()
+            val params = if (storedVersion.startsWith("v1.3")) {
+                val upgraded = ModelParameters()
+                prefs.setChampionVersion(upgraded.version)
+                prefs.setChampionRho(upgraded.rho)
+                upgraded
+            } else {
+                ModelParameters(version = storedVersion, rho = prefs.getChampionRho())
+            }
 
             langFlow.value = lang
             notifyMinsFlow.value = mins
@@ -219,10 +230,15 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun computeAnalyticsSnapshot(matches: List<MatchEntity>, params: ModelParameters): AnalyticsSnapshot {
+    private fun computeAnalyticsSnapshot(
+        matches: List<MatchEntity>,
+        standings: List<StandingEntity>,
+        params: ModelParameters
+    ): AnalyticsSnapshot {
         if (matches.isEmpty()) return AnalyticsSnapshot()
         val nowMs = System.currentTimeMillis()
         val engineMatches = matches.map { it.toEngineMatch() }
+        val engineStandings = standings.map { it.toEngineStanding() }
         val completed = engineMatches.filter { StatisticalEngine.isCompletedVerifiedFixture(it) }
         val eloMap = StatisticalEngine.computeChronologicalEloMap(completed, params)
 
@@ -230,13 +246,16 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
             .filter { StatisticalEngine.isUpcomingConfirmedFixture(it, nowMs) }
             .sortedBy { it.kickoffEpochMs }
             .take(30)
-        val preds = StatisticalEngine.predictMatchesBatch(upcoming, completed, params, eloMap)
+        val preds = StatisticalEngine.predictMatchesBatch(upcoming, completed, params, eloMap, engineStandings)
 
         val live = engineMatches
             .filter { StatisticalEngine.isConfirmedLiveFixture(it, nowMs) }
             .sortedBy { it.kickoffEpochMs }
             .take(15)
-        val livePreds = StatisticalEngine.predictMatchesBatch(live, completed, params, eloMap)
+        val liveBase = StatisticalEngine.predictMatchesBatch(live, completed, params, eloMap, engineStandings)
+        val livePreds = live.zip(liveBase).map { (liveMatch, prePred) ->
+            StatisticalEngine.applyLiveInPlayEstimate(liveMatch, prePred, nowMs)
+        }
 
         val splitReport = StatisticalEngine.evaluateHoldoutSuite(completed, params)
         val champSummary = splitReport.championModel.takeIf { it.matchesEvaluated > 0 }
@@ -244,7 +263,19 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
         val baseSummary = splitReport.poissonBaseline.takeIf { it.matchesEvaluated > 0 }
             ?: StatisticalEngine.evaluateChronological(
                 completed,
-                ModelParameters(version = "v1.0-poisson-base", rho = 0.0, eloBlendWeight = 0.0)
+                ModelParameters(
+                    version = "v1.0-poisson-base",
+                    rho = 0.0,
+                    homeAdvantageElo = 50.0,
+                    homeGoalBoost = 1.12,
+                    eloBlendWeight = 0.0,
+                    timeDecayHalfLifeDays = 3650.0,
+                    shrinkagePriorMatches = 4.0,
+                    eloLambdaGamma = 0.0,
+                    opponentAdjustAlpha = 0.0,
+                    venueSplitWeight = 0.0,
+                    offseasonEloRetention = 1.0
+                )
             )
 
         return AnalyticsSnapshot(
@@ -294,6 +325,7 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
                     // Auto-snapshot upcoming predictions strictly prior to kickoff (immutable insert-if-absent)
                     val nowMs = System.currentTimeMillis()
                     val matches = db.footballDao().getAllMatchesSnapshot().map { it.toEngineMatch() }
+                    val engineStandings = standingsFlow.value.map { it.toEngineStanding() }
                     val completed = matches.filter { StatisticalEngine.isCompletedVerifiedFixture(it) }
                     val params = championParamsFlow.value
                     val upcomingTargets = matches
@@ -301,7 +333,7 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
                         .sortedBy { it.kickoffEpochMs }
                         .take(25)
                     val predictions = withContext(Dispatchers.Default) {
-                        StatisticalEngine.predictMatchesBatch(upcomingTargets, completed, params)
+                        StatisticalEngine.predictMatchesBatch(upcomingTargets, completed, params, null, engineStandings)
                     }
                     predictions.forEach { pred ->
                         repo.savePrediction(pred, nowMs)
@@ -393,9 +425,10 @@ class FootballViewModel(application: Application) : AndroidViewModel(application
             val current = championParamsFlow.value
             val currentSplit = StatisticalEngine.evaluateHoldoutSuite(completed, current)
             val candidate = current.copy(
-                version = "v1.3-dixon-coles-opt",
-                rho = -0.13,
-                eloBlendWeight = 0.28
+                version = "v1.4-elo-coupled-opt",
+                rho = -0.12,
+                eloBlendWeight = 0.48,
+                eloLambdaGamma = 0.38
             )
             val candSplit = StatisticalEngine.evaluateHoldoutSuite(completed, candidate)
             if (candSplit.championModel.matchesEvaluated > 0 &&

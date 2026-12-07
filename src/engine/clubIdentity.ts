@@ -43,6 +43,9 @@ const CLUB_ALIASES: Record<string, string> = {
   'parma calcio 1913': 'parma',
   'parma calcio': 'parma',
   'como 1907': 'como',
+  'genoa cfc': 'genoa',
+  'bologna 1909': 'bologna',
+  'atalanta bc': 'atalanta',
   'ssc napoli': 'napoli',
 
   // Germany
@@ -121,6 +124,11 @@ const CLUB_ALIASES: Record<string, string> = {
   'espanyol de barcelona': 'espanyol',
   'rayo vallecano de madrid': 'rayo vallecano',
   'levante ud': 'levante',
+  'real racing club de santander': 'racing santander',
+  'racing club de santander': 'racing santander',
+  'racing de santander': 'racing santander',
+  'rc deportivo la coruna': 'deportivo la coruna',
+  'real sociedad de futbol': 'sociedad',
 
   // Europe
   'sporting clube de portugal': 'sporting cp',
@@ -132,13 +140,15 @@ const CLUB_ALIASES: Record<string, string> = {
   'fenerbahce sk': 'fenerbahce',
   'fk shakhtar donetsk': 'shakhtar donetsk',
   'fk bodo glimt': 'bodo glimt',
-  'sk slavia praha': 'slavia praha',
+  'sk slavia praha': 'slavia prague',
+  'slavia praha': 'slavia prague',
+  'psv': 'psv eindhoven',
   'sk slovan bratislava': 'slovan bratislava',
   'pae aek': 'aek athens',
 };
 
 const STOP_WORDS_RE =
-  /\b(fc|cf|afc|sc|ac|as|ss|us|ud|sd|rc|rcd|cd|ca|sv|tsv|vfl|vfb|fsv|bsc|ogc|osc|aj|tsg|acf|sco|es|kv|sk|fk|pae|stade|olympique|real|sporting|club|calcio|balompie|alsace|1|04|05|07|29|1899|1901|1907|1913)\b/g;
+  /\b(fc|cf|cfc|bc|afc|sc|ac|as|ss|us|ud|sd|rc|rcd|cd|ca|sv|tsv|vfl|vfb|fsv|bsc|ogc|osc|aj|tsg|acf|sco|es|kv|sk|fk|pae|stade|olympique|real|sporting|club|calcio|balompie|futbol|alsace|1|04|05|07|29|1899|1901|1907|1909|1913)\b/g;
 
 function normalizeAscii(raw: string): string {
   return raw

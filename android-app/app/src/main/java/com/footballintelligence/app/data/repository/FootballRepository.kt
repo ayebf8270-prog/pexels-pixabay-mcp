@@ -11,6 +11,7 @@ import com.footballintelligence.app.data.remote.FdMatchDto
 import com.footballintelligence.app.data.remote.FootballDataApi
 import com.footballintelligence.app.engine.CanonicalFixtureStatus
 import com.footballintelligence.app.engine.EngineMatch
+import com.footballintelligence.app.engine.EngineStanding
 import com.footballintelligence.app.engine.MostLikelyOutcome
 import com.footballintelligence.app.engine.PredictionOutput
 import com.footballintelligence.app.engine.StatisticalEngine
@@ -118,6 +119,8 @@ class FootballRepository(
                 val merged = incoming.copy(
                     homeHalfScore = incoming.homeHalfScore ?: prev.homeHalfScore,
                     awayHalfScore = incoming.awayHalfScore ?: prev.awayHalfScore,
+                    liveMinute = incoming.liveMinute ?: prev.liveMinute,
+                    livePeriod = incoming.livePeriod ?: prev.livePeriod,
                     sourceName = if (prev.sourceName.contains("Football-Data") && !incoming.sourceName.contains("Football-Data")) {
                         "${incoming.sourceName} + Football-Data.org"
                     } else {
@@ -251,17 +254,26 @@ class FootballRepository(
                 throw IllegalStateException("Network unavailable or API requests failed. Check connection / API key.")
             }
 
-            // STAGE 2: Full Season Team Schedules for Elo & Dixon-Coles depth (protected against stale live scores)
+            // STAGE 2: Full Season Team Schedules for Elo & Dixon-Coles depth (plus 2025 backfill on cold start)
             for (league in trackedLeagues) {
                 currentCoroutineContext().ensureActive()
                 val teamIds = leagueTeamIds[league].orEmpty()
                 if (teamIds.isEmpty()) continue
+                val completedInLeague = existingMap.values.count { it.leagueId == league && it.status == "completed" }
+                val needs2025Backfill = completedInLeague < 220
                 coroutineScope {
                     teamIds.chunked(8).forEach { batch ->
                         val responses = batch.map { rawId ->
-                            async { runCatching { api.getTeamSchedule(league, rawId) }.getOrNull() }
+                            async { runCatching { api.getTeamSchedule(league, rawId, season = null) }.getOrNull() }
                         }.awaitAll()
-                        responses.forEach { sched ->
+                        val backfillResponses = if (needs2025Backfill) {
+                            batch.map { rawId ->
+                                async { runCatching { api.getTeamSchedule(league, rawId, season = 2025) }.getOrNull() }
+                            }.awaitAll()
+                        } else {
+                            emptyList()
+                        }
+                        (responses + backfillResponses).forEach { sched ->
                             sched?.events?.forEach { ev ->
                                 parseEvent(ev, league, nowIso, nowMs)?.let {
                                     upsertIncomingEspn(it, protectLiveFromStaleSchedule = true)
@@ -355,7 +367,9 @@ class FootballRepository(
                     homeScore = if (useOtherScore) other.homeScore else (winner.homeScore ?: other.homeScore),
                     awayScore = if (useOtherScore) other.awayScore else (winner.awayScore ?: other.awayScore),
                     homeHalfScore = winner.homeHalfScore ?: other.homeHalfScore,
-                    awayHalfScore = winner.awayHalfScore ?: other.awayHalfScore
+                    awayHalfScore = winner.awayHalfScore ?: other.awayHalfScore,
+                    liveMinute = if (useOtherScore) (other.liveMinute ?: winner.liveMinute) else (winner.liveMinute ?: other.liveMinute),
+                    livePeriod = if (useOtherScore) (other.livePeriod ?: winner.livePeriod) else (winner.livePeriod ?: other.livePeriod)
                 )
             }
         }
@@ -665,6 +679,16 @@ class FootballRepository(
         val hScore = extractScore(home.score)
         val aScore = extractScore(away.score)
 
+        val (liveMinute, livePeriod) = if (canonicalStatus == CanonicalFixtureStatus.LIVE) {
+            parseLiveClock(
+                displayClock = stObj?.displayClock,
+                shortDetail = stObj?.type?.shortDetail,
+                statusName = stObj?.type?.name
+            )
+        } else {
+            null to null
+        }
+
         return MatchEntity(
             id = "$leagueId:$extId",
             externalId = extId,
@@ -684,8 +708,38 @@ class FootballRepository(
             collectedAtIso = nowIso,
             updatedAtIso = nowIso,
             validationStatus = if (canonicalStatus == CanonicalFixtureStatus.FINISHED && hScore != null && aScore != null) "verified" else "partial",
-            authoritativeStatus = canonicalStatus.name
+            authoritativeStatus = canonicalStatus.name,
+            liveMinute = liveMinute,
+            livePeriod = livePeriod
         )
+    }
+
+    private fun parseLiveClock(
+        displayClock: String?,
+        shortDetail: String?,
+        statusName: String?
+    ): Pair<Int?, String?> {
+        val statusUpper = (statusName ?: "").uppercase()
+        val raw = (displayClock ?: shortDetail ?: "").trim()
+        if (statusUpper.contains("HALFTIME") || raw.equals("HT", ignoreCase = true)) {
+            return 45 to "HT"
+        }
+        val match = Regex("(\\d+)(?:\\s*'?\\s*\\+\\s*(\\d+))?").find(raw)
+        val minute = if (match != null) {
+            val base = match.groupValues[1].toIntOrNull()
+            val added = match.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            base?.let { (it + added).coerceIn(1, 125) }
+        } else {
+            null
+        }
+        val period = when {
+            statusUpper.contains("SECOND") -> "2H"
+            statusUpper.contains("FIRST") -> "1H"
+            minute != null && minute > 45 -> "2H"
+            minute != null -> "1H"
+            else -> null
+        }
+        return minute to period
     }
 }
 
@@ -705,6 +759,18 @@ fun MatchEntity.toEngineMatch(): EngineMatch {
         awayScore = awayScore,
         sourceName = sourceName,
         validationStatus = validationStatus,
-        authoritativeStatus = auth
+        authoritativeStatus = auth,
+        liveMinute = liveMinute,
+        livePeriod = livePeriod
     )
 }
+
+fun StandingEntity.toEngineStanding(): EngineStanding = EngineStanding(
+    teamId = teamId,
+    leagueId = leagueId,
+    rank = rank,
+    teamName = teamName,
+    played = played,
+    goalDiff = goalDiff,
+    points = points
+)
