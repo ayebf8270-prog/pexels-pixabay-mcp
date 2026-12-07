@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
@@ -48,7 +49,10 @@ fun AnalyticsTab(state: FootballUiState, onRunChallenger: () -> Unit) {
         settled.count { it.isCorrect == true }
     }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(
+        modifier = Modifier.testTag("analytics_list"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {

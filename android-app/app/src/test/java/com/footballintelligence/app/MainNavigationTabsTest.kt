@@ -2,9 +2,13 @@ package com.footballintelligence.app
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import com.footballintelligence.app.ui.FootballUiState
 import com.footballintelligence.app.ui.screens.MainTab
 import org.junit.Assert.assertEquals
@@ -55,7 +59,8 @@ class MainNavigationTabsTest {
 
         composeTestRule.onNodeWithText("Model Lab").performClick()
         composeTestRule.onNodeWithText("v1.4-elo-coupled-dc").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Run Strict Holdout Audit").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("analytics_list").performScrollToNode(hasText("Run Strict Holdout Audit"))
+        composeTestRule.onNodeWithText("Run Strict Holdout Audit").assertIsDisplayed()
 
         composeTestRule.onNodeWithText("Settings").performClick()
         composeTestRule.onNodeWithText("Export JSON Backup").performScrollTo().assertIsDisplayed()
