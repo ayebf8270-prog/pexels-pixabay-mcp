@@ -2,7 +2,7 @@ name: Build Football Intelligence Android APK & Run Tests
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, feat/** ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -57,27 +57,25 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Prepare Release Keystore
+      - name: Check Persistent Release Keystore
         id: keystore
         run: |
-          KEYSTORE_FILE="${{ runner.temp }}/release.keystore"
+          KEYSTORE_B64="${{ secrets.ANDROID_KEYSTORE_BASE64 }}"
           KEY_PASS="${{ secrets.ANDROID_KEYSTORE_PASS }}"
-          if [ -z "$KEY_PASS" ]; then
-            KEY_PASS="fi-ci-${{ github.run_id }}"
-          fi
-          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$KEYSTORE_FILE"
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEY_PASS" ]; then
+            KEYSTORE_FILE="${{ runner.temp }}/release.keystore"
+            echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+            echo "::add-mask::$KEY_PASS"
+            echo "pass=$KEY_PASS" >> "$GITHUB_OUTPUT"
+            echo "Persistent release keystore loaded from GitHub Secrets."
           else
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_FILE" \
-              -alias football_intelligence \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$KEY_PASS" -keypass "$KEY_PASS" \
-              -dname "CN=Football Intelligence, OU=Mobile, O=FootballIntelligence, L=London, C=GB"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "path=" >> "$GITHUB_OUTPUT"
+            echo "pass=" >> "$GITHUB_OUTPUT"
+            echo "No persistent ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASS configured; release APK publishing is disabled."
           fi
-          echo "path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
-          echo "::add-mask::$KEY_PASS"
-          echo "pass=$KEY_PASS" >> "$GITHUB_OUTPUT"
 
       - name: Run Android Unit Tests
         working-directory: android-app
@@ -86,7 +84,14 @@ jobs:
           FI_BACKEND_URL: ${{ vars.FI_BACKEND_URL }}
         run: gradle testDebugUnitTest --no-daemon
 
-      - name: Build Debug & Signed Release APKs
+      - name: Run Android Lint (Fatal on HardcodedText & MissingTranslation)
+        working-directory: android-app
+        env:
+          FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
+          FI_BACKEND_URL: ${{ vars.FI_BACKEND_URL }}
+        run: gradle lintRelease --no-daemon
+
+      - name: Build Debug & R8 Release APKs
         working-directory: android-app
         env:
           FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
@@ -96,21 +101,63 @@ jobs:
           ANDROID_KEY_ALIAS: football_intelligence
         run: gradle assembleDebug assembleRelease --no-daemon
 
-      - name: Upload APK Artifacts
+      - name: Verify R8 Size Budget, Mapping File & Zero material-icons-extended Classes
+        run: |
+          RELEASE_APK=$(find android-app/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          MAPPING_FILE="android-app/app/build/outputs/mapping/release/mapping.txt"
+          echo "Release APK: $RELEASE_APK"
+          ls -lh "$RELEASE_APK" "$MAPPING_FILE"
+          test -s "$MAPPING_FILE"
+
+          APK_BYTES=$(stat -c%s "$RELEASE_APK")
+          echo "APK size bytes: $APK_BYTES"
+          if [ "$APK_BYTES" -gt 9437184 ]; then
+            echo "ERROR: Release APK exceeds 9MB ($APK_BYTES bytes)"
+          fi
+
+          APKANALYZER=$(find "$ANDROID_HOME" -name apkanalyzer -type f 2>/dev/null | head -n 1 || true)
+          if [ -z "$APKANALYZER" ]; then
+            echo "apkanalyzer not found in preinstalled SDK; installing cmdline-tools..."
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            curl -sSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline.zip
+            unzip -q -o /tmp/cmdline.zip -d /tmp/cmdline_extract
+            mv /tmp/cmdline_extract/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+            APKANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          fi
+
+          "$APKANALYZER" apk file-size "$RELEASE_APK"
+          "$APKANALYZER" dex packages "$RELEASE_APK" | grep -E "androidx\.compose\.material\.icons\.extended" && {
+            echo "ERROR: Forbidden material-icons-extended classes found in DEX!"
+            exit 1
+          } || echo "OK: Zero classes under androidx.compose.material.icons.extended"
+          "$APKANALYZER" dex packages "$RELEASE_APK" | head -n 60
+
+          if [ "$APK_BYTES" -gt 9437184 ]; then
+            exit 1
+          fi
+
+          if [ "${{ steps.keystore.outputs.configured }}" = "true" ]; then
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+            "$APKSIGNER" verify --print-certs "$RELEASE_APK"
+          fi
+
+      - name: Upload Build, Mapping & Lint Artifacts (Non-Release)
         uses: actions/upload-artifact@v4
         with:
-          name: football-intelligence-apks
+          name: football-intelligence-verification
           path: |
             android-app/app/build/outputs/apk/debug/app-debug.apk
-            android-app/app/build/outputs/apk/release/app-release.apk
+            android-app/app/build/outputs/apk/release/*.apk
+            android-app/app/build/outputs/mapping/release/mapping.txt
+            android-app/app/build/reports/lint-results-release.*
 
-      - name: Publish APK Release
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+      - name: Publish Signed Release APK (Only on main with Persistent Keystore)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.keystore.outputs.configured == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.5.${{ github.run_number }}
           name: Football Intelligence v1.5.${{ github.run_number }}
           files: |
-            android-app/app/build/outputs/apk/debug/app-debug.apk
             android-app/app/build/outputs/apk/release/app-release.apk
+            android-app/app/build/outputs/mapping/release/mapping.txt
           generate_release_notes: true

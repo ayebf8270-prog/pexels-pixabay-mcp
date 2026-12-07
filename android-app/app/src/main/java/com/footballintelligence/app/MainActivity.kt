@@ -10,13 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SportsSoccer
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -37,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,7 +111,10 @@ fun FootballIntelligenceShell(
                                 color = MaterialTheme.colorScheme.primary
                             )
                         } else {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.sync_data))
+                            Icon(
+                                painter = painterResource(R.drawable.ic_action_sync),
+                                contentDescription = stringResource(R.string.sync_data)
+                            )
                         }
                     }
                 }
@@ -128,31 +125,31 @@ fun FootballIntelligenceShell(
                 NavigationBarItem(
                     selected = selectedTab == MainTab.DASHBOARD,
                     onClick = { selectedTab = MainTab.DASHBOARD },
-                    icon = { Icon(Icons.Default.Home, null) },
+                    icon = { Icon(painterResource(R.drawable.ic_nav_dashboard), null) },
                     label = { Text(stringResource(R.string.nav_dashboard), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == MainTab.MATCHES,
                     onClick = { selectedTab = MainTab.MATCHES },
-                    icon = { Icon(Icons.Default.SportsSoccer, null) },
+                    icon = { Icon(painterResource(R.drawable.ic_nav_matches), null) },
                     label = { Text(stringResource(R.string.nav_matches), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == MainTab.PREDICTIONS,
                     onClick = { selectedTab = MainTab.PREDICTIONS },
-                    icon = { Icon(Icons.Default.TrendingUp, null) },
+                    icon = { Icon(painterResource(R.drawable.ic_nav_predictions), null) },
                     label = { Text(stringResource(R.string.nav_predictions), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == MainTab.ANALYTICS,
                     onClick = { selectedTab = MainTab.ANALYTICS },
-                    icon = { Icon(Icons.Default.Analytics, null) },
+                    icon = { Icon(painterResource(R.drawable.ic_nav_analytics), null) },
                     label = { Text(stringResource(R.string.nav_analytics), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == MainTab.SETTINGS,
                     onClick = { selectedTab = MainTab.SETTINGS },
-                    icon = { Icon(Icons.Default.Settings, null) },
+                    icon = { Icon(painterResource(R.drawable.ic_nav_settings), null) },
                     label = { Text(stringResource(R.string.nav_settings), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                 )
             }
