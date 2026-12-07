@@ -97,7 +97,10 @@ android {
 }
 
 tasks.configureEach {
-    if (name == "mergeDebugUnitTestAssets") {
+    if (name == "packageDebugUnitTestForUnitTest" ||
+        name == "generateDebugUnitTestConfig" ||
+        name == "mergeDebugUnitTestAssets"
+    ) {
         dependsOn("kspDebugKotlin")
     }
 }
